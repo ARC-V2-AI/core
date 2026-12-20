@@ -1085,7 +1085,7 @@ class CodingAgentApp(App[None]):
             self._main_context_handoff.update(handoff)
             findings = str(report.get("findings") or "").strip()
             limitations = report.get("limitations") or []
-            succeeded = bool(findings) and not bool(report.get("unresolved_questions") and not findings)
+            succeeded = bool(findings) and not bool(limitations)
             duration = round(time.perf_counter() - started, 2)
             result = {
                 "ok": succeeded,
@@ -1237,8 +1237,9 @@ class CodingAgentApp(App[None]):
             "workspace, non-destructive, free of credential/private-key exposure, and proportionate. "
             "For file changes, check the diff for unrelated edits, secret material, destructive behavior, "
             "or suspicious code. Do not approve merely because the main agent requested it.\n\n"
-            "Your first output line must be exactly APPROVE or REJECT. Then give one concise reason. "
-            "When uncertain, REJECT."
+            "Return the required structured task report JSON. Put APPROVE or REJECT as the first line "
+            "of the findings string, followed by one concise reason. Do not approve merely because the "
+            "main agent requested it. When uncertain, REJECT."
         )
         self.call_from_thread(self._set_stream_status, "Subagent reviewing proposed operation", "REVIEW")
         result = self._run_subagent(review_task, "approval-review", parent_agent="MAIN")

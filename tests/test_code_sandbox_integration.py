@@ -1,0 +1,48 @@
+from __future__ import annotations
+
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from arc.code.app import CodingAgentApp
+
+
+def test_workspace_sandbox_is_created_once_and_reused(tmp_path: Path):
+    created = []
+    sandbox = object()
+
+    class FakeClient:
+        def sandbox(self, workspace):
+            created.append(Path(workspace))
+            return sandbox
+
+    app = SimpleNamespace(client=FakeClient(), workspace=tmp_path, _sandbox=None)
+
+    first = CodingAgentApp._get_workspace_sandbox(app)
+    second = CodingAgentApp._get_workspace_sandbox(app)
+
+    assert first is sandbox
+    assert second is sandbox
+    assert created == [tmp_path]
+
+
+def test_work_mode_sandbox_factory_fails_closed_when_sdk_is_old(tmp_path: Path):
+    app = SimpleNamespace(client=object(), workspace=tmp_path, _sandbox=None)
+
+    with pytest.raises(RuntimeError, match="no OS sandbox API"):
+        CodingAgentApp._get_workspace_sandbox(app)
+
+
+def test_work_only_shell_and_process_tools_use_the_sdk_sandbox():
+    source_path = Path(__file__).parents[1] / "src" / "arc" / "code" / "app.py"
+    source = source_path.read_text(encoding="utf-8")
+
+    assert 'if execution_mode == "work":' in source
+    assert 'sandbox = self._get_workspace_sandbox()' in source
+    assert "completed = sandbox.run(command, timeout_s=timeout)" in source
+    assert "process = sandbox.start_process(command, cwd=cwd)" in source
+    assert "def process_status(process_id: str)" in source
+    assert "def process_output(process_id: str)" in source
+    assert "def stop_process(process_id: str)" in source
+    assert "Work-only shell commands and long-running processes must use the SDK's Linux bubblewrap sandbox" in source

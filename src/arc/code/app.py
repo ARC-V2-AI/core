@@ -2160,12 +2160,15 @@ class CodingAgentApp(App[None]):
             self._set_stream_status("Writing response", "RESPONSE")
 
     def _end_turn(self, result: str, error: str | None = None) -> None:
+        from rich.markdown import Markdown
         from rich.text import Text
 
         log = self.query_one("#conversation", RichLog)
         if result:
             log.write(Text("ARC", style="bold #86efac"))
-            log.write(Text(result, style="#d1fae5"))
+            # Render final answers as Markdown so code blocks, headings, lists
+            # and tables are readable instead of dumping raw source text.
+            log.write(Markdown(result, code_theme="ansi_dark"))
         if error:
             label = "TASK NOT VERIFIED" if result else "REQUEST FAILED"
             log.write(Text(f"{label} · {error}", style="bold #fca5a5"))
@@ -2973,11 +2976,20 @@ class CodingAgentApp(App[None]):
     def action_refresh_runtime(self) -> None:
         self.refresh_runtime_worker()
 
+    def _on_attachment_selected(self, path: str | None) -> None:
+        if not path:
+            return
+        if self._attachment_busy:
+            self._write_log("Wait for the current attachment to finish first.", "#fbbf24")
+            return
+        self._attach_file_worker(path)
+
     def on_button_pressed(self, event: Button.Pressed) -> None:
         if event.button.id == "attach-file":
-            path = self.query_one("#attachment-path", Input).value.strip()
-            if path:
-                self._attach_file_worker(path)
+            if self._attachment_busy:
+                self._write_log("Wait for the current attachment to finish first.", "#fbbf24")
+                return
+            self.push_screen(AttachmentScreen(), callback=self._on_attachment_selected)
         elif event.button.id == "record-voice":
             self._toggle_voice_recording()
         elif event.button.id == "send":

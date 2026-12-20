@@ -17,6 +17,7 @@ user's OS permissions.
 
 from __future__ import annotations
 
+import ast
 import hashlib
 import json
 import os
@@ -25,6 +26,7 @@ import time
 import uuid
 from concurrent.futures import Future
 from pathlib import Path
+from urllib.parse import urlparse
 from typing import Any
 
 from textual import work
@@ -343,7 +345,9 @@ class ApprovalScreen(ModalScreen[bool]):
         if approval_mode not in {"manual", "review", "none"}:
             approval_mode = "manual"
         if execution_mode == "work":
-            approval_mode = "review"
+            approval_mode = "none"
+        elif execution_mode == "build":
+            approval_mode = "manual"
 
         context_limit = integer(
             "context-limit", self.context_capacity, 256, self.context_capacity
@@ -357,7 +361,7 @@ class ApprovalScreen(ModalScreen[bool]):
         # Keep a small operational margin. The server's native token inspection
         # remains authoritative because its chat template adds model-specific tokens.
         output_ceiling = max(64, context_limit - 256)
-        max_output_tokens = integer("max-output", 1024, 64, min(8192, output_ceiling))
+        max_output_tokens = integer("max-output", 2048, 64, min(8192, output_ceiling))
 
         self._set_context_input("context-limit", context_limit)
         self._set_context_input("subagent-context-limit", subagent_context_limit)
@@ -366,7 +370,7 @@ class ApprovalScreen(ModalScreen[bool]):
         if reasoning_effort not in {"auto", "none", "low", "medium", "high"}:
             reasoning_effort = "medium"
         max_tool_call_tokens = integer(
-            "max-tool-call", 4096, 256, max(256, context_limit - 256)
+            "max-tool-call", 8192, 256, max(256, context_limit - 256)
         )
         self.query_one("#max-tool-call", Input).value = str(max_tool_call_tokens)
         return {
@@ -381,6 +385,8 @@ class ApprovalScreen(ModalScreen[bool]):
             "reasoning_effort": reasoning_effort,
             "context_overflow": overflow,
             "allow_shell": self.query_one("#allow-shell", Switch).value,
+            "share_network": self.query_one("#share-network", Switch).value,
+            "tool_strategy": str(self.query_one("#tool-strategy", Select).value or "native"),
             "execution_mode": execution_mode,
             "approval_mode": approval_mode,
         }
@@ -411,6 +417,7 @@ class ApprovalScreen(ModalScreen[bool]):
         switch_id = event.switch.id
         status_ids = {
             "allow-shell": "shell-state",
+            "share-network": "network-state",
         }
         status_id = status_ids.get(switch_id or "")
         if status_id is not None:
@@ -427,29 +434,30 @@ class ApprovalScreen(ModalScreen[bool]):
             self._work_only = mode == "work"
             approval = self.query_one("#approval-mode", Select)
             if self._work_only:
-                approval.value = "review"
+                approval.value = "none"
                 approval.disabled = True
-            else:
+            elif mode == "build":
+                approval.value = "manual"
                 approval.disabled = self._busy
+            else:
+                approval.disabled = True
             shell = self.query_one("#allow-shell", Switch)
             shell.disabled = self._plan_mode or self._busy
             if self._plan_mode and shell.value:
                 shell.value = False
             descriptions = {
-                "build": "Interactive work. Writes and shell commands follow the approval policy below.",
-                "plan": "Read-only. File writes and shell execution are blocked.",
-                "work": "Unattended work. Proposed file changes are reviewed by a read-only subagent; only restricted static checks can run without a prompt.",
+                "build": "Ask mode · prompts before writes and unsandboxed commands.",
+                "plan": "Plan mode · read-only exploration and proposal.",
+                "work": "Auto mode · workspace edits and sandboxed commands run without routine approval.",
             }
             self.query_one("#execution-mode-description", Static).update(
                 descriptions.get(mode, descriptions["build"])
             )
             self.query_one("#prompt-mode-label", Static).update(
-                "WORK-ONLY BRIEF" if mode == "work" else ("PLAN REQUEST" if mode == "plan" else "TASK")
+                "PLAN" if mode == "plan" else "TASK"
             )
             self._update_approval_description()
-            self.query_one("#send", Button).label = (
-                "Start work · F2" if mode == "work" else "Send  F2 / Ctrl+Enter"
-            )
+            self.query_one("#send", Button).label = "Send  Enter"
             return
         if widget_id == "approval-mode":
             self._update_approval_description()
@@ -469,40 +477,44 @@ class ApprovalScreen(ModalScreen[bool]):
         mode = str(self.query_one("#approval-mode", Select).value or "manual")
         execution_mode = str(self.query_one("#execution-mode", Select).value or "build")
         if execution_mode == "work":
-            text = (
-                "Work-only requires subagent review for changes and runs shell/process tools in a "
-                "network-isolated Linux OS sandbox. Requires bubblewrap and prlimit; no host fallback."
-            )
-        elif mode == "manual":
-            text = "Each file change and shell command waits for your one-time approval."
-        elif mode == "review":
-            text = (
-                "A read-only subagent reviews proposed file changes. Unlisted shell commands still "
-                "ask you; unattended shell is restricted."
-            )
+            text = "Auto mode · guarded workspace edits and Bubblewrap shell. Network sharing is a separate opt-in."
+        elif execution_mode == "plan":
+            text = "Plan mode is read-only."
         else:
-            text = (
-                "No dialog for workspace writes. Shell remains restricted to an explicit safe-command "
-                "allowlist; workspace and sensitive-file guards stay active."
-            )
+            text = "Ask mode · approve file writes and shell commands individually."
         self.query_one("#approval-description", Static).update(text)
 
     def _get_workspace_sandbox(self):
-        """Return the SDK-owned OS sandbox; never substitute host execution."""
-        if self._sandbox is not None:
-            return self._sandbox
+        """Return a reusable SDK sandbox using the selected network policy."""
         if self.client is None:
             raise RuntimeError("Inference Client is not initialized.")
+        network = bool((self._current_settings or {}).get("share_network", False))
+        if self._sandbox is not None and self._sandbox_network != network:
+            self._sandbox.close()
+            self._sandbox = None
+        if self._sandbox is not None:
+            return self._sandbox
         factory = getattr(self.client, "sandbox", None)
         if not callable(factory):
-            raise RuntimeError(
-                "The installed inference-client SDK has no OS sandbox API. "
-                "Update to the SDK sandbox PR before using Work-only shell tools."
-            )
-        self._sandbox = factory(self.workspace)
+            raise RuntimeError("This inference-client version has no Bubblewrap sandbox API.")
+        try:
+            self._sandbox = factory(self.workspace, share_network=network)
+        except TypeError as exc:
+            if network:
+                raise RuntimeError(
+                    "Update inference-client: this version does not support opt-in sandbox networking."
+                ) from exc
+            self._sandbox = factory(self.workspace)
+        self._sandbox_network = network
         return self._sandbox
 
     def on_unmount(self) -> None:
+        if self.main_agent is not None:
+            try:
+                self.main_agent.save(title=f"ARC Code · {self.workspace.name}")
+                self._write_session_marker()
+            except Exception:
+                pass
         sandbox, self._sandbox = self._sandbox, None
         if sandbox is not None:
             try:

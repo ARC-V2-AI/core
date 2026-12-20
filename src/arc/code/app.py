@@ -2202,49 +2202,61 @@ class ApprovalScreen(ModalScreen[bool]):
             self.call_from_thread(self._set_agent_state, "MAIN", "GENERATING")
             if settings.get("execution_mode") == "work":
                 effective_prompt = (
-                    "[ARC CODE WORK-ONLY SESSION]\n"
-                    "Work independently toward the user's objective. Do not ask follow-up questions unless "
-                    "the task is impossible without an answer. Make sensible, reversible assumptions; inspect "
-                    "the workspace first; implement the most useful complete result; review each proposed file "
-                    "change with the read-only subagent; run shell tools only inside the network-disabled OS sandbox; "
-                    "do not claim tests were run unless they actually ran. Leave a concise summary of changes, "
-                    "validation, and blockers.\n\nOBJECTIVE:\n" + prompt
+                    "[ARC CODE AUTO MODE] Work in the selected workspace. Use workspace-relative paths "
+                    "for file tools and /workspace/<path> for shell commands. Use edit_file for focused "
+                    "changes, write_file for new files, then validate and test. Shell runs inside the SDK "
+                    "Bubblewrap sandbox; network is " +
+                    ("shared with host" if settings.get("share_network") else "disabled") +
+                    ". Do not ask for routine approvals or delegate reviews of simple operations. "
+                    "Return a concise verified summary.\n\n" + prompt
                 )
             elif self._plan_mode:
                 effective_prompt = "[ARC CODE MODE: PLAN — read-only plan; no edits or shell.]\n\n" + prompt
             else:
                 effective_prompt = prompt
-            for event in self.main_agent.stream(
-                effective_prompt,
-                trace=True,
-                max_output_tokens=settings["max_output_tokens"],
-                max_tool_call_tokens=settings["max_tool_call_tokens"],
-                context_limit=settings["context_limit"],
-                context_overflow=settings["context_overflow"],
-                temperature=settings["temperature"],
-                reasoning_effort=settings["reasoning_effort"],
-            ):
-                if isinstance(event, StreamEvent):
-                    if event.text:
-                        output.append(event.text)
-                        self.call_from_thread(
-                            self._append_live, "".join(output)[-20_000:]
-                        )
-                    if event.reasoning:
-                        self.call_from_thread(self._append_reasoning, event.reasoning)
-                        self.call_from_thread(
-                            self._set_agent_state, "MAIN", "REASONING"
-                        )
-                    if event.tool_calls:
-                        names = ", ".join(
-                            call.name or "tool" for call in event.tool_calls
-                        )
-                        self.call_from_thread(
-                            self._set_agent_state, "MAIN", f"REQUESTING TOOL · {names}"
-                        )
-                    self._capture_usage("MAIN", event)
-                elif isinstance(event, AgentEvent):
-                    self._handle_agent_event("MAIN", event)
+            request_options = {
+                "max_output_tokens": settings["max_output_tokens"],
+                "max_tool_call_tokens": settings["max_tool_call_tokens"],
+                "context_limit": settings["context_limit"],
+                "context_overflow": settings["context_overflow"],
+                "temperature": settings["temperature"],
+                "reasoning_effort": settings["reasoning_effort"],
+            }
+            if settings.get("tool_strategy") == "programmatic":
+                self.call_from_thread(self._set_stream_status, "Generating validated tool program", "THINKING")
+                program_result = self.main_agent.run_python(
+                    effective_prompt, trace=True, **request_options
+                )
+                answer = getattr(program_result, "answer", None)
+                result_text = getattr(answer, "text", str(answer or ""))
+                output.append(result_text)
+                self.call_from_thread(self._append_live, result_text[-20_000:])
+                self.call_from_thread(
+                    self._set_stream_status,
+                    "Program executed · checking final response",
+                    "VERIFY",
+                )
+            else:
+                for event in self.main_agent.stream(
+                    effective_prompt, trace=True, **request_options
+                ):
+                    if isinstance(event, StreamEvent):
+                        if event.text:
+                            output.append(event.text)
+                            self.call_from_thread(
+                                self._append_live, "".join(output)[-20_000:]
+                            )
+                        if event.reasoning:
+                            self.call_from_thread(self._append_reasoning, event.reasoning)
+                            self.call_from_thread(self._set_agent_state, "MAIN", "REASONING")
+                        if event.tool_calls:
+                            names = ", ".join(call.name or "tool" for call in event.tool_calls)
+                            self.call_from_thread(
+                                self._set_agent_state, "MAIN", f"TOOL · {names}"
+                            )
+                        self._capture_usage("MAIN", event)
+                    elif isinstance(event, AgentEvent):
+                        self._handle_agent_event("MAIN", event)
             last_result = self.main_agent.last_result
             result = last_result.text if last_result is not None else "".join(output).strip()
             blocker = completion_blocker(last_result)
@@ -2260,6 +2272,45 @@ class ApprovalScreen(ModalScreen[bool]):
             except Exception as exc:
                 self.call_from_thread(self._write_log, f"Session save warning: {exc}", "#fbbf24")
             self._busy = False
+
+    @work(thread=True, exclusive=True, group="attachment")
+    def _attach_file_worker(self, path: str) -> None:
+        try:
+            target = self._resolve_workspace_path(path)
+            if is_sensitive_path(target):
+                raise ValueError("Credentials and private-key files cannot be attached.")
+            if not target.is_file():
+                raise FileNotFoundError(f"No file found at {path}")
+            if target.stat().st_size > 20 * 1024 * 1024:
+                raise ValueError("Attachments are limited to 20 MiB.")
+            assert self.client is not None
+            processed = self.client.files.read(
+                target, profile="agent", compression_level=1
+            )
+            extracted = str(getattr(processed, "text", "") or "").strip()
+            kind = str(getattr(processed, "detected_kind", "file"))
+            mime = str(getattr(processed, "mime_type", "unknown"))
+            warnings = list(getattr(processed, "warnings", []) or [])
+            relative = str(target.relative_to(self.workspace))
+            block = (
+                f"\n[ATTACHED FILE: {relative} | kind={kind} | mime={mime}]\n"
+                + (extracted[:16_000] if extracted else "Runtime processed the file but returned no text.")
+                + (f"\nWarnings: {'; '.join(map(str, warnings))}" if warnings else "")
+                + "\n[END ATTACHMENT]\n"
+            )
+            self._pending_attachment_context += block
+            self.call_from_thread(
+                self._write_log, f"Attached {relative} · {kind}", "#93c5fd"
+            )
+            self.call_from_thread(
+                self.query_one("#attachment-path", Input).__setattr__, "value", ""
+            )
+        except Exception as exc:
+            self.call_from_thread(
+                self._write_log,
+                f"Attachment failed: {type(exc).__name__}: {exc}",
+                "#fca5a5",
+            )
 
     @work(thread=True, exclusive=True, group="agent")
     def _run_direct_subagent_worker(self, task: str) -> None:
@@ -2645,6 +2696,13 @@ class ApprovalScreen(ModalScreen[bool]):
         prompt_widget.clear()
         if prompt.startswith("/") and self._handle_command(prompt):
             return
+        if self._pending_attachment_context:
+            prompt = (
+                "Use the following attached workspace file context as source material. "
+                "For edits, reopen the original file with read_file before changing it.\n"
+                + self._pending_attachment_context + "\nUSER REQUEST:\n" + prompt
+            )
+            self._pending_attachment_context = ""
         self._current_settings = self._settings()
         self._plan_mode = self._current_settings["execution_mode"] == "plan"
         self._work_only = self._current_settings["execution_mode"] == "work"
@@ -2664,7 +2722,11 @@ class ApprovalScreen(ModalScreen[bool]):
         self.refresh_runtime_worker()
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
-        if event.button.id == "send":
+        if event.button.id == "attach-file":
+            path = self.query_one("#attachment-path", Input).value.strip()
+            if path:
+                self._attach_file_worker(path)
+        elif event.button.id == "send":
             self.action_send_prompt()
         elif event.button.id == "clear":
             self.action_clear_history()

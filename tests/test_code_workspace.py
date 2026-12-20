@@ -193,7 +193,9 @@ def test_auto_mode_uses_sandbox_and_skips_routine_subagent_approval() -> None:
     app_path = Path(__file__).parents[1] / "src" / "arc" / "code" / "app.py"
     source = app_path.read_text(encoding="utf-8")
     assert 'approval_mode = "none" if execution_mode == "work"' in source
-    assert "self._review_with_subagent(" not in source.split("def run_command", 1)[1].split("def start_process", 1)[0]
+    command_body = source.split("def run_command", 1)[1].split("def start_process", 1)[0]
+    auto_branch = command_body.split('if execution_mode == "work":', 1)[1].split("approved = False", 1)[0]
+    assert "self._review_with_subagent(" not in auto_branch
     assert "The OS sandbox is the enforcement boundary" in source
     assert "self._get_workspace_sandbox()" in source
 

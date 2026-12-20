@@ -279,13 +279,44 @@ def _wait_for_services(timeout: int = STARTUP_TIMEOUT_SECONDS) -> None:
             + ", ".join(f"{key}={value}" for key, value in states.items())
         )
 
-    try:
-        from arc_v2_inference_client import InferenceClient
-        with InferenceClient(timeout=8) as client:
-            client.model.get()
-            client.memory.health()
-    except Exception as exc:
-        raise CodeStartupError(f"Inference Runtime or ARC Memory is not responding: {exc}") from exc
+    _wait_for_http_endpoints(timeout=timeout)
+
+
+def _probe_http_endpoints() -> None:
+    """Check that both HTTP APIs respond, not merely that Pulse reports RUNNING."""
+    from arc_v2_inference_client import InferenceClient
+
+    with InferenceClient(timeout=5) as client:
+        client.model.get()
+        client.memory.health()
+
+
+def _wait_for_http_endpoints(
+    timeout: int = STARTUP_TIMEOUT_SECONDS,
+    *,
+    probe=None,
+    sleep=time.sleep,
+    monotonic=time.monotonic,
+) -> None:
+    """Wait for Runtime model and Memory health endpoints to become reachable."""
+    check = probe or _probe_http_endpoints
+    deadline = monotonic() + max(1, timeout)
+    last_error: Exception | None = None
+    while True:
+        try:
+            check()
+            return
+        except Exception as exc:
+            last_error = exc
+        remaining = deadline - monotonic()
+        if remaining <= 0:
+            break
+        sleep(min(1.0, remaining))
+    detail = f": {last_error}" if last_error is not None else ""
+    raise CodeStartupError(
+        f"Inference Runtime or ARC Memory did not become ready within {timeout} seconds{detail}. "
+        f"Inspect arc status and {CORE_LOG_PATH}."
+    ) from last_error
 
 
 def launch_code(workspace: Path, *, yes: bool = False) -> None:

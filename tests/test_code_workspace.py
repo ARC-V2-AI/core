@@ -145,8 +145,8 @@ def test_generation_settings_use_request_level_reasoning_and_tool_budgets() -> N
     assert 'id="shell-state"' in source
     assert 'id="execution-mode"' in source
     assert 'id="approval-mode"' in source
-    assert 'max_tool_call_tokens=settings["max_tool_call_tokens"]' in source
-    assert 'reasoning_effort=settings["reasoning_effort"]' in source
+    assert '"max_tool_call_tokens": settings["max_tool_call_tokens"]' in source
+    assert '"reasoning_effort": settings["reasoning_effort"]' in source
     assert "def on_select_changed" in source
     assert "def _update_approval_description" in source
 
@@ -351,3 +351,15 @@ def test_workspace_and_browser_defaults_are_local_and_network_is_opt_in() -> Non
     assert 'value=False, id="share-network"' in source
     assert 'factory(self.workspace, share_network=True)' in source
     assert "parsed.hostname not in {\"localhost\", \"127.0.0.1\", \"::1\"}" in source
+
+
+
+def test_write_and_edit_syntax_validation_is_deterministic(tmp_path: Path) -> None:
+    from arc.code.app import _validate_workspace_text
+
+    assert _validate_workspace_text(tmp_path / "main.py", "print('ok')\n")["valid"]
+    assert not _validate_workspace_text(tmp_path / "main.py", "def broken(:\n")["valid"]
+    assert _validate_workspace_text(tmp_path / "settings.json", '{"ok": true}')["valid"]
+    assert not _validate_workspace_text(tmp_path / "settings.json", '{"ok": }')["valid"]
+    assert _validate_workspace_text(tmp_path / "pyproject.toml", '[project]\nname = "demo"')["valid"]
+    assert not _validate_workspace_text(tmp_path / "pyproject.toml", '[project\n')["valid"]

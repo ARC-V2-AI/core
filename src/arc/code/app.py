@@ -75,6 +75,35 @@ def _bounded_activity_value(value: Any) -> str | None:
     return rendered
 
 
+def _validate_workspace_text(path: Path, content: str) -> dict[str, Any]:
+    """Run cheap deterministic syntax checks before a text file is written."""
+    suffix = path.suffix.casefold()
+    try:
+        if suffix == ".py":
+            ast.parse(content, filename=str(path))
+            return {"valid": True, "check": "python syntax"}
+        if suffix == ".json":
+            json.loads(content)
+            return {"valid": True, "check": "json syntax"}
+        if suffix == ".toml":
+            import tomllib
+            tomllib.loads(content)
+            return {"valid": True, "check": "toml syntax"}
+        if suffix in {".yaml", ".yml"}:
+            import yaml
+            yaml.safe_load(content)
+            return {"valid": True, "check": "yaml syntax"}
+    except ImportError as exc:
+        return {
+            "valid": True,
+            "check": "skipped",
+            "warning": f"Optional validator unavailable: {exc}",
+        }
+    except (SyntaxError, ValueError) as exc:
+        return {"valid": False, "check": suffix.lstrip(".") + " syntax", "error": str(exc)}
+    return {"valid": True, "check": "not applicable"}
+
+
 def _env_context_limit() -> int:
     """Read the requested context default; runtime status remains authoritative."""
     try:
@@ -672,7 +701,14 @@ class ApprovalScreen(ModalScreen[bool]):
             if is_sensitive_path(target) or target.suffix.casefold() in DOCUMENT_SUFFIXES:
                 raise ValueError("Refusing to write credentials, private keys or binary documents")
             if len(content) > 1_000_000:
-                raise ValueError("File content exceeds the 1 MB tool limit")
+                return {"ok": False, "path": path, "message": "File content exceeds the 1 MB tool limit."}
+            validation = _validate_workspace_text(target, content)
+            if not validation.get("valid", False):
+                return {
+                    "ok": False, "path": str(target.relative_to(self.workspace)),
+                    "validation": validation,
+                    "message": "File was not written because syntax validation failed. Fix the reported error and retry once.",
+                }
             if target.exists() and not target.is_file():
                 raise ValueError("Target path is not a regular file")
             previous = None
@@ -695,7 +731,7 @@ class ApprovalScreen(ModalScreen[bool]):
             target = self._resolve_workspace_path(path)
             atomic_write_text(target, content)
             return {"ok": True, "path": relative, "characters_written": len(content),
-                    "diff_lines": len(diff.splitlines())}
+                    "validation": validation, "diff_lines": len(diff.splitlines())}
 
         @tool
         def edit_file(
@@ -728,6 +764,13 @@ class ApprovalScreen(ModalScreen[bool]):
             updated = previous.replace(old_string, new_string) if replace_all else previous.replace(old_string, new_string, 1)
             if len(updated) > 1_000_000:
                 return {"ok": False, "message": "Edited file would exceed the 1 MB tool limit."}
+            validation = _validate_workspace_text(target, updated)
+            if not validation.get("valid", False):
+                return {
+                    "ok": False, "path": str(target.relative_to(self.workspace)),
+                    "validation": validation,
+                    "message": "Edit was not saved because syntax validation failed. Correct the reported error before retrying.",
+                }
             relative = str(target.relative_to(self.workspace))
             diff = unified_file_diff(relative, previous, updated)
             if not self._approve_workspace_write(
@@ -738,26 +781,6 @@ class ApprovalScreen(ModalScreen[bool]):
                 return {"ok": False, "denied": True, "message": "Edit was not approved. Do not retry."}
             target = self._resolve_workspace_path(path)
             atomic_write_text(target, updated)
-            validation = "not applicable"
-            try:
-                suffix = target.suffix.casefold()
-                if suffix == ".py":
-                    ast.parse(updated, filename=relative)
-                    validation = "python syntax valid"
-                elif suffix == ".json":
-                    json.loads(updated)
-                    validation = "json valid"
-                elif suffix == ".toml":
-                    import tomllib
-                    tomllib.loads(updated)
-                    validation = "toml valid"
-            except (SyntaxError, ValueError) as exc:
-                # The edit is already saved so the agent can inspect and repair it.
-                return {
-                    "ok": False, "path": relative, "written": True,
-                    "validation_error": str(exc),
-                    "message": f"Edit saved, but {validation if validation != 'not applicable' else 'syntax'} validation failed. Fix this exact error before continuing.",
-                }
             return {
                 "ok": True, "path": relative, "replacements": occurrences if replace_all else 1,
                 "validation": validation, "diff_lines": len(diff.splitlines()),

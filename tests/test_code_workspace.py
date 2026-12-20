@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from arc.code.launcher import missing_required_services
+from arc.code.launcher import CodeStartupError, _wait_for_http_endpoints, missing_required_services
 from arc.code.workspace import (
     atomic_write_text,
     is_sensitive_path,
@@ -63,3 +63,45 @@ def test_new_file_diff_marks_creation() -> None:
     diff = unified_file_diff("created.txt", None, "created\n")
     assert "/dev/null" in diff
     assert "+created" in diff
+
+
+def test_http_readiness_retries_until_both_endpoints_are_ready() -> None:
+    attempts = 0
+    elapsed = 0.0
+
+    def probe() -> None:
+        nonlocal attempts
+        attempts += 1
+        if attempts < 3:
+            raise ConnectionError("service is still starting")
+
+    def sleep(seconds: float) -> None:
+        nonlocal elapsed
+        elapsed += seconds
+
+    _wait_for_http_endpoints(
+        timeout=5,
+        probe=probe,
+        sleep=sleep,
+        monotonic=lambda: elapsed,
+    )
+    assert attempts == 3
+
+
+def test_http_readiness_reports_timeout_and_last_error() -> None:
+    elapsed = 0.0
+
+    def sleep(seconds: float) -> None:
+        nonlocal elapsed
+        elapsed += seconds
+
+    def probe() -> None:
+        raise ConnectionError("connection refused")
+
+    with pytest.raises(CodeStartupError, match="connection refused"):
+        _wait_for_http_endpoints(
+            timeout=2,
+            probe=probe,
+            sleep=sleep,
+            monotonic=lambda: elapsed,
+        )

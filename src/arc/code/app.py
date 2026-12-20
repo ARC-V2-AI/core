@@ -1521,6 +1521,26 @@ class CodingAgentApp(App[None]):
     def _resolve_workspace_path(self, raw_path: str) -> Path:
         return resolve_workspace_path(self.workspace, raw_path)
 
+    def _resolve_attachment_path(self, raw_path: str) -> Path:
+        """Resolve a user-selected attachment independently of write confinement."""
+        value = str(raw_path).strip()
+        if not value:
+            raise ValueError("Choose a file or paste its path.")
+        if value.startswith("file://"):
+            parsed = urlparse(value)
+            value = unquote(parsed.path)
+        elif value[:1] in {"'", '"'}:
+            try:
+                parts = shlex.split(value)
+                if len(parts) == 1:
+                    value = parts[0]
+            except ValueError:
+                value = value.strip("'\\\"")
+        path = Path(value).expanduser()
+        if not path.is_absolute():
+            path = self.workspace / path
+        return path.resolve(strict=True)
+
     def _git_read(self, args: list[str]) -> dict[str, Any]:
         if not (self.workspace / ".git").exists():
             return {"ok": False, "message": "Workspace is not a Git repository."}
@@ -2370,7 +2390,7 @@ class CodingAgentApp(App[None]):
     def _attach_file_worker(self, path: str) -> None:
         self._attachment_busy = True
         try:
-            target = self._resolve_workspace_path(path)
+            target = self._resolve_attachment_path(path)
             if is_sensitive_path(target):
                 raise ValueError("Credentials and private-key files cannot be attached.")
             if not target.is_file():
@@ -2385,9 +2405,12 @@ class CodingAgentApp(App[None]):
             kind = str(getattr(processed, "detected_kind", "file"))
             mime = str(getattr(processed, "mime_type", "unknown"))
             warnings = list(getattr(processed, "warnings", []) or [])
-            relative = str(target.relative_to(self.workspace))
+            try:
+                display_path = str(target.relative_to(self.workspace))
+            except ValueError:
+                display_path = str(target)
             block = (
-                f"\n[ATTACHED FILE: {relative} | kind={kind} | mime={mime}]\n"
+                f"\n[ATTACHED FILE: {display_path} | kind={kind} | mime={mime}]\n"
                 + (extracted[:16_000] if extracted else "Runtime processed the file but returned no text.")
                 + (f"\nWarnings: {'; '.join(map(str, warnings))}" if warnings else "")
                 + "\n[END ATTACHMENT]\n"
@@ -2395,15 +2418,8 @@ class CodingAgentApp(App[None]):
             self._pending_attachment_context = (
                 self._pending_attachment_context + block
             )[-24_000:]
-            # Voice recordings are temporary transport files; retain the
-            # extracted Runtime result in the conversation, not the WAV blob.
-            if target.name.startswith("voice-input-") and target.parent == (self.workspace / ".arc" / "recordings"):
-                target.unlink(missing_ok=True)
             self.call_from_thread(
-                self._write_log, f"Attached {relative} · {kind}", "#93c5fd"
-            )
-            self.call_from_thread(
-                lambda: setattr(self.query_one("#attachment-path", Input), "value", "")
+                self._write_log, f"Attached {target.name} · {kind}", "#93c5fd"
             )
         except Exception as exc:
             self.call_from_thread(
@@ -2417,7 +2433,12 @@ class CodingAgentApp(App[None]):
     def _toggle_voice_recording(self) -> None:
         process = self._voice_recording
         if process is not None and process.poll() is None:
+            self.query_one("#record-voice", Button).label = "Transcribing…"
+            self.query_one("#record-voice", Button).disabled = True
             self._stop_voice_recording_worker()
+            return
+        if self._attachment_busy:
+            self._write_log("Wait for the current attachment to finish first.", "#fbbf24")
             return
 
         recorder = shutil.which("arecord")
@@ -2455,10 +2476,11 @@ class CodingAgentApp(App[None]):
             self._write_log(f"Could not start microphone recording: {exc}", "#fca5a5")
             return
         self._voice_recording_path = path
+        self._attachment_busy = True
         button = self.query_one("#record-voice", Button)
-        button.label = "Stop recording"
+        button.label = "Stop"
         button.variant = "error"
-        self._write_log("Recording voice · press Stop recording when finished.", "#93c5fd")
+        self._write_log("Listening… press Stop to transcribe into the prompt.", "#93c5fd")
 
     @work(thread=True, exclusive=True, group="voice")
     def _stop_voice_recording_worker(self) -> None:
@@ -2481,22 +2503,53 @@ class CodingAgentApp(App[None]):
                     "#fca5a5",
                 )
                 return
-            relative = str(path.relative_to(self.workspace))
+            if self.client is None:
+                raise RuntimeError("Inference Client is not initialized.")
             self.call_from_thread(
-                self._write_log, "Voice captured · processing with ARC Runtime…", "#93c5fd"
+                self._set_stream_status, "Transcribing voice with local Moonshine STT", "THINKING"
             )
-            self.call_from_thread(self._attach_file_worker, relative)
+            transcription = self.client.audio.transcribe(path)
+            transcript = transcription.text.strip()
+            if not transcript:
+                self.call_from_thread(
+                    self._write_log,
+                    "No speech was recognized. Record again or attach an audio file manually.",
+                    "#fbbf24",
+                )
+                return
+            self.call_from_thread(self._insert_transcribed_text, transcript)
+            self.call_from_thread(
+                self._write_log,
+                f"Voice transcribed · {len(transcript)} characters · edit the prompt before sending.",
+                "#86efac",
+            )
         except Exception as exc:
             self.call_from_thread(
-                self._write_log, f"Could not finish voice recording: {exc}", "#fca5a5"
+                self._write_log,
+                f"Voice transcription failed: {type(exc).__name__}: {exc}",
+                "#fca5a5",
             )
         finally:
+            if path is not None:
+                try:
+                    path.unlink(missing_ok=True)
+                except OSError:
+                    pass
+            self._attachment_busy = False
             self.call_from_thread(self._reset_voice_record_button)
+
+    def _insert_transcribed_text(self, transcript: str) -> None:
+        prompt = self.query_one("#prompt", TextArea)
+        existing = prompt.text.rstrip()
+        prompt.text = f"{existing}\n{transcript}" if existing else transcript
+        prompt.focus()
+        self._set_stream_status("Transcription ready · edit or send", "DONE")
 
     def _reset_voice_record_button(self) -> None:
         button = self.query_one("#record-voice", Button)
         button.label = "Record voice"
         button.variant = "default"
+        button.disabled = False
 
     @work(thread=True, exclusive=True, group="agent")
     def _run_direct_subagent_worker(self, task: str) -> None:

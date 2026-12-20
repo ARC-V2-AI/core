@@ -491,7 +491,7 @@ class ApprovalScreen(ModalScreen[bool]):
         """Return a reusable SDK sandbox using the selected network policy."""
         if self.client is None:
             raise RuntimeError("Inference Client is not initialized.")
-        network = bool((self._current_settings or {}).get("share_network", False))
+        network = bool(getattr(self, "_current_settings", {}).get("share_network", False))
         if self._sandbox is not None and self._sandbox_network != network:
             self._sandbox.close()
             self._sandbox = None

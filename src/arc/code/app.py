@@ -1482,6 +1482,185 @@ class CodingAgentApp(App[None]):
             )
             self.call_from_thread(self._set_agent_state, agent_name, "RUNNING")
 
+    def _upsert_tool_call(
+        self,
+        call_id: str,
+        agent_name: str,
+        name: str,
+        state: str,
+        *,
+        arguments: Any = None,
+        result: Any = None,
+        error: Any = None,
+        duration_ms: float | None = None,
+    ) -> None:
+        """Create/update an expandable tool card and a concise transcript marker."""
+        call_id = str(call_id or f"{agent_name}-{time.time_ns()}")
+        current = self._tool_call_widgets.get(call_id)
+        started = self._tool_call_started_at.setdefault(call_id, time.monotonic())
+        if current is None:
+            feed = self.query_one("#tool-call-feed", Vertical)
+            try:
+                feed.query_one("#tool-call-empty", Static).remove()
+            except Exception:
+                pass
+            arguments_widget = Static("Awaiting tool arguments…", markup=False)
+            result_widget = Static("Tool is running…", markup=False)
+            footer_widget = Static("", markup=False)
+            body = Vertical(
+                Static("ARGUMENTS", classes="muted"),
+                arguments_widget,
+                Static("RESULT", classes="muted"),
+                result_widget,
+                footer_widget,
+                classes="tool-call-detail",
+            )
+            card = Collapsible(
+                body, title=f"{agent_name} · {name} · {state}",
+                collapsed=True, classes="tool-call-card",
+            )
+            feed.mount(card)
+            current = {
+                "card": card, "arguments": arguments_widget,
+                "result": result_widget, "footer": footer_widget,
+                "agent": agent_name, "name": name,
+            }
+            self._tool_call_widgets[call_id] = current
+            self._tool_call_order.append(call_id)
+            self._write_log(f"{agent_name} · TOOL REQUESTED · {name}", "#fcd34d")
+            while len(self._tool_call_order) > 10:
+                expired = self._tool_call_order.pop(0)
+                old = self._tool_call_widgets.pop(expired, None)
+                if old:
+                    old["card"].remove()
+        else:
+            current["name"] = name
+            current["agent"] = agent_name
+
+        duration = duration_ms
+        if duration is None and state == "RUNNING":
+            duration = (time.monotonic() - started) * 1000
+        current["card"].title = f"{agent_name} · {name} · {state}"
+        if arguments is not None:
+            current["arguments"].update(_bounded_activity_value(arguments) or "—")
+        if result is not None:
+            current["result"].update(_bounded_activity_value(result) or "—")
+        if error is not None:
+            current["result"].update("ERROR\n" + (_bounded_activity_value(error) or "—"))
+        if duration is not None:
+            current["footer"].update(f"{duration / 1000:.2f}s")
+        if state in {"DONE", "FAILED"}:
+            self._tool_call_started_at.pop(call_id, None)
+            if self._active_tool_call_id == call_id:
+                self._active_tool_call_id = None
+            self._write_log(
+                f"{agent_name} · TOOL {state} · {name} · {duration / 1000:.2f}s"
+                if duration is not None else f"{agent_name} · TOOL {state} · {name}",
+                "#86efac" if state == "DONE" else "#fca5a5",
+            )
+        else:
+            self._active_tool_call_id = call_id
+            self._set_stream_status(self._tool_activity_label(name), "TOOL")
+
+    def _clear_tool_call_cards(self) -> None:
+        feed = self.query_one("#tool-call-feed", Vertical)
+        feed.remove_children()
+        feed.mount(Static("No tool calls yet.", id="tool-call-empty", classes="muted"))
+        self._tool_call_widgets.clear()
+        self._tool_call_order.clear()
+        self._tool_call_started_at.clear()
+        self._announced_tool_calls.clear()
+        self._active_tool_call_id = None
+
+    def _show_activity_detail(self, item: dict[str, Any]) -> None:
+        from rich.text import Text
+        log = self.query_one("#activity-detail", RichLog)
+        log.clear()
+        log.write(Text(self._render_activity_detail(item), style="#b7c1ce"))
+
+    def _record_context_handoff(
+        self, title: str, handoff: dict[str, Any], state: str = "INFO"
+    ) -> None:
+        self._main_context_handoff.update(handoff)
+        self._set_subagent_context(self._main_context_handoff)
+        self._upsert_activity({
+            "id": f"context-handoff-{time.time_ns()}",
+            "time": time.strftime("%H:%M:%S"),
+            "event": title,
+            "tool": "runtime_context",
+            "state": state,
+            "arguments": handoff,
+            "result": self._format_handoff_summary(self._main_context_handoff),
+            "agent": "RUNTIME",
+        })
+
+    def _set_subagent_context(self, handoff: dict[str, Any]) -> None:
+        self.query_one("#subagent-context-details", Static).update(
+            self._format_handoff_summary(handoff)
+        )
+        self.query_one("#subagent-context-panel", Collapsible).collapsed = not bool(handoff)
+
+    def _handle_subagent_sdk_event(self, event_type: str, data: dict[str, Any]) -> None:
+        """Render actual SDK/Runtime handoff lifecycle events, not inferred statuses."""
+        if event_type in {"subagent_tool_call_started", "subagent_tool_call_completed"}:
+            started = event_type.endswith("_started")
+            name = str(data.get("name", "tool"))
+            call_id = str(data.get("call_id") or f"SUB-{time.time_ns()}")
+            success = bool(data.get("success", False))
+            self._upsert_tool_call(
+                call_id, "SUBAGENT", name,
+                "RUNNING" if started else ("DONE" if success else "FAILED"),
+                arguments=data.get("arguments"), result=data.get("result"),
+                error=data.get("error"), duration_ms=data.get("duration_ms"),
+            )
+            self._upsert_activity({
+                "id": call_id, "time": time.strftime("%H:%M:%S"),
+                "event": self._tool_activity_label(name), "tool": name,
+                "state": "RUNNING" if started else ("DONE" if success else "FAILED"),
+                "arguments": data.get("arguments"), "result": data.get("result"),
+                "error": data.get("error"), "duration_ms": data.get("duration_ms"),
+                "agent": "SUBAGENT",
+            })
+            return
+        if "parent_context_suspended" in event_type:
+            self._main_context_handoff["parent_suspend"] = {
+                "context_id": data.get("context_id"),
+                "status": data.get("context_status"),
+                "snapshot_available": data.get("snapshot_available"),
+                "snapshot_bytes": data.get("snapshot_bytes"),
+            }
+            self._set_agent_state("MAIN", "PAUSED · KV SNAPSHOT IN HOST RAM")
+            self._record_context_handoff("Parent KV context suspended", self._main_context_handoff, "DONE")
+        elif "parent_context_resume_started" in event_type:
+            self._set_agent_state("MAIN", "RESTORING PARENT KV CONTEXT")
+            self._set_stream_status("Restoring main-agent Runtime context", "CONTEXT")
+        elif "parent_context_resumed" in event_type:
+            self._main_context_handoff["parent_resume"] = {
+                "restored": data.get("restored"),
+                "reconstructed": data.get("reconstructed"),
+                "context": data.get("context_status"),
+            }
+            self._record_context_handoff("Parent KV context resumed", self._main_context_handoff, "DONE")
+        elif "parent_context_rebuilt" in event_type:
+            self._main_context_handoff["parent_rebuilt"] = data
+            self._record_context_handoff("Parent KV context reconstructed", self._main_context_handoff, "WARNING")
+        elif "parent_context_resume_failed" in event_type:
+            self._main_context_handoff["parent_resume_error"] = data.get("reason")
+            self._record_context_handoff("Parent KV context restore failed", self._main_context_handoff, "FAILED")
+        elif "child_context_created" in event_type:
+            self._main_context_handoff["child_context"] = data
+            self._record_context_handoff("Child Runtime context created", self._main_context_handoff, "DONE")
+        elif "child_context_released" in event_type:
+            self._main_context_handoff["child_release"] = {"released": data.get("released")}
+            self._record_context_handoff("Child Runtime context released", self._main_context_handoff, "DONE")
+        elif "child_context_release_failed" in event_type:
+            self._main_context_handoff["child_release_error"] = data.get("reason")
+            self._record_context_handoff("Child Runtime context release failed", self._main_context_handoff, "WARNING")
+        elif event_type == "subagent_requested":
+            self._set_subagent_state("STARTING", "Delegation requested")
+        elif event_type == "subagent_completed":
+            self._set_subagent_state("COMPLETED", "Delegation returned to the main agent")
+
     def _upsert_activity(self, item: dict[str, Any]) -> None:
         event_id = str(item.get("id") or time.time_ns())
         existing = self._activity_items.get(event_id, {})
@@ -1534,9 +1713,7 @@ class CodingAgentApp(App[None]):
             selected_row = visible_ids.index(self._selected_activity_id)
             table.move_cursor(row=selected_row, column=0, scroll=True)
             selected = self._activity_items[self._selected_activity_id]
-            self.query_one("#activity-detail", Static).update(
-                self._render_activity_detail(selected)
-            )
+            self._show_activity_detail(selected)
 
     def _render_activity_detail(self, item: dict[str, Any]) -> str:
         def render(value: Any) -> str:
@@ -1573,9 +1750,7 @@ class CodingAgentApp(App[None]):
         self._activity_follow_latest = bool(
             self._activity_order and event_id == self._activity_order[-1]
         )
-        self.query_one("#activity-detail", Static).update(
-            self._render_activity_detail(record)
-        )
+        self._show_activity_detail(record)
 
     def _handle_agent_event(self, agent_name: str, event: AgentEvent) -> None:
         data = dict(event.data or {})

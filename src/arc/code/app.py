@@ -162,6 +162,170 @@ class ApprovalScreen(ModalScreen[bool]):
         self.warning_text = warning
 
     def compose(self) -> ComposeResult:
+        with Vertical(id="approval-box"):
+            yield Static(self.title_text, id="approval-title")
+            yield Static(self.detail_text, id="approval-detail", markup=False)
+            if self.warning_text:
+                yield Static(self.warning, id="approval-warning", markup=False)
+            with Horizontal(id="approval-buttons"):
+                yield Button("Deny", id="deny", variant="error")
+                yield Button("Approve once", id="approve", variant="success")
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        self.dismiss(event.button.id == "approve")
+
+    def action_deny(self) -> None:
+        self.dismiss(False)
+
+
+class SessionChoiceScreen(ModalScreen[str]):
+    """Ask before reopening the previous workspace conversation."""
+
+    BINDINGS = [("escape", "new_session", "New session")]
+    CSS = """
+    SessionChoiceScreen { align: center middle; background: $background 80%; }
+    #session-choice-box { width: 64; max-width: 90%; height: auto;
+                          padding: 1 2; border: thick $accent; background: $surface; }
+    #session-choice-title { text-style: bold; color: $text; margin-bottom: 1; }
+    #session-choice-detail { color: $text-muted; height: auto; margin-bottom: 1; }
+    #session-choice-buttons { height: 3; align-horizontal: right; }
+    #session-choice-buttons Button { margin-left: 1; }
+    """
+
+    def __init__(self, workspace_name: str, session_id: str) -> None:
+        super().__init__()
+        self.workspace_name = workspace_name
+        self.session_id = session_id
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="session-choice-box"):
+            yield Static("Previous session found", id="session-choice-title")
+            yield Static(
+                f"{self.workspace_name} · {self.session_id}\nResume the previous conversation, or start fresh? "
+                "The old session will remain saved either way.",
+                id="session-choice-detail", markup=False,
+            )
+            with Horizontal(id="session-choice-buttons"):
+                yield Button("New session", id="new-session")
+                yield Button("Resume", id="resume-session", variant="primary")
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        self.dismiss("resume" if event.button.id == "resume-session" else "new")
+
+    def action_new_session(self) -> None:
+        self.dismiss("new")
+
+
+class CodingAgentApp(App[None]):
+    TITLE = "ARC Code"
+    SUB_TITLE = "Local coding agent"
+    BINDINGS = [
+        Binding("f2", "send_prompt", "Send", show=False, priority=True),
+        Binding("ctrl+enter", "send_prompt", "Send", show=True, priority=True),
+        Binding("ctrl+shift+enter", "send_prompt", "Send", show=False, priority=True),
+        Binding("f6", "clear_history", "New session", show=True, priority=True),
+        Binding("ctrl+l", "clear_history", "New session", show=False, priority=True),
+        Binding("f5", "refresh_runtime", "Refresh runtime", show=False, priority=True),
+        Binding("ctrl+q", "quit", "Quit", show=True, priority=True),
+    ]
+    CSS = """
+    Screen { background: #0b1020; color: #dce5f2; }
+    Header, Footer { background: #101827; }
+    #main-pane { height: 1fr; padding: 0 1 1 1; border: round #26364a; background: #0d1425; }
+    #topbar { height: 3; min-height: 3; align-vertical: middle; }
+    #project-label { width: 1fr; color: #dce5f2; text-style: bold; content-align: left middle; }
+    #execution-mode { width: 23; }
+    #tool-strategy { width: 22; }
+    #shell-label, #network-label { width: auto; color: #9badc3; content-align: center middle; margin-left: 1; }
+    #allow-shell, #share-network { width: 7; }
+    #chat-scroll { height: 1fr; overflow-y: auto; }
+    #conversation { height: 1fr; min-height: 8; border: none; padding: 0 1; scrollbar-gutter: stable; }
+    #tool-calls-panel { height: auto; min-height: 0; border: none; padding: 0 1; margin: 0; background: transparent; }
+    #tool-call-heading { display: none; }
+    #tool-call-feed { height: auto; max-height: 18; overflow-y: auto; }
+    .tool-call-card { height: auto; max-height: 14; margin-bottom: 1; border: round #31445d; }
+    .tool-call-detail { height: auto; max-height: 10; overflow-y: auto; padding: 0 1; color: #aebccd; }
+    #stream-panel { height: 1; min-height: 1; max-height: 1; border: none; padding: 0 1; background: transparent; }
+    #stream-header { height: 1; }
+    #stream-marker { width: 2; color: #64748b; }
+    #stream-status { width: 1fr; color: #9fb3cc; }
+    #stream-kind, #live-output, #reasoning-panel, #activity-panel, #side-pane { display: none; }
+    #composer { height: auto; min-height: 9; max-height: 14; margin-top: 1; }
+    #attachment-row { height: 3; min-height: 3; }
+    #attachment-path { width: 1fr; height: 3; }
+    #attach-file { width: 12; height: 3; margin-left: 1; }
+    #record-voice { width: 16; height: 3; margin-left: 1; }
+    #prompt { height: 5; min-height: 3; border: round #475569; }
+    #buttons { height: 3; margin-top: 1; align-vertical: middle; }
+    #buttons Button { height: 3; min-width: 12; margin-right: 1; }
+    #send { min-width: 18; }
+    #refresh, #quit { display: none; }
+    .section-title, .setting-label, .setting-help, .setting-subtitle { display: none; }
+    Button:focus { text-style: bold; border: round #7dd3fc; }
+    Button:disabled { opacity: 60%; }
+    .muted { color: #94a3b8; }
+    .user-line { color: #93c5fd; text-style: bold; }
+    .assistant-line { color: #86efac; text-style: bold; }
+    .tool-line { color: #fcd34d; }
+    .error-line { color: #fca5a5; }
+    DataTable { display: none; }
+    """
+    
+    def __init__(self, url: str, workspace: Path) -> None:
+        super().__init__()
+        self.url = url
+        self.workspace = workspace.expanduser().resolve()
+        self.client: InferenceClient | None = None
+        self.main_agent: Any = None
+        self._sandbox: Any = None
+        self._sandbox_network: bool | None = None
+        self._voice_recording: subprocess.Popen | None = None
+        self._voice_recording_path: Path | None = None
+        self._attachment_busy = False
+        self.model_name = "connecting"
+        self._requested_context_limit = _env_context_limit()
+        self.context_capacity = self._requested_context_limit
+        self._context_input_dirty = False
+        self._programmatic_context_value: str | None = None
+        self._updating_context_inputs = False
+        self._runtime_status: dict[str, Any] = {}
+        self._runtime_memory: dict[str, Any] = {}
+        self._busy = False
+        self._current_output = ""
+        self._approval_counter = 0
+        self._usage_totals = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
+        self._last_context: dict[str, Any] = {}
+        self._active_subagent = False
+        self._current_settings: dict[str, Any] = {}
+        self._current_tool_agent = "MAIN"
+        self._plan_mode = False
+        self._work_only = False
+        self._activity_items: dict[str, dict[str, Any]] = {}
+        self._activity_order: list[str] = []
+        self._selected_activity_id: str | None = None
+        self._activity_follow_latest = True
+        self._tool_call_widgets: dict[str, dict[str, Any]] = {}
+        self._tool_call_order: list[str] = []
+        self._tool_call_started_at: dict[str, float] = {}
+        self._announced_tool_calls: set[str] = set()
+        self._stream_active = False
+        self._stream_status_base = "Ready."
+        self._active_tool_call_id: str | None = None
+        self._pulse_phase = False
+        self._main_context_handoff: dict[str, Any] = {}
+        self._current_reasoning = ""
+        self._session_marker = self.workspace / ".arc" / "session.json"
+        try:
+            marker = json.loads(self._session_marker.read_text(encoding="utf-8"))
+            self.session_id = str(marker.get("session_id") or "")
+        except (OSError, ValueError, TypeError):
+            self.session_id = ""
+        self._legacy_session_id = "arc-code-" + hashlib.sha256(str(self.workspace).encode()).hexdigest()[:20]
+        if not self.session_id:
+            self.session_id = self._legacy_session_id
+        self._pending_attachment_context = ""
+
+    def compose(self) -> ComposeResult:
         yield Header(show_clock=True)
         with Vertical(id="main-pane"):
             with Horizontal(id="topbar"):
@@ -219,7 +383,7 @@ class ApprovalScreen(ModalScreen[bool]):
                     yield Button("Record voice", id="record-voice")
                 yield TextArea("", id="prompt", show_line_numbers=False, soft_wrap=True)
                 with Horizontal(id="buttons"):
-                    yield Button("Send  Enter", id="send", variant="primary")
+                    yield Button("Send  Ctrl+Enter", id="send", variant="primary")
                     yield Button("New session", id="clear")
                     yield Button("Refresh runtime", id="refresh")
                     yield Button("Quit", id="quit", variant="error")
@@ -250,8 +414,6 @@ class ApprovalScreen(ModalScreen[bool]):
                 yield Select([("Manual", "manual"), ("Subagent review", "review"), ("Auto", "none")],
                              value="none", id="approval-mode", allow_blank=False)
                 yield Static("Auto edits use workspace and secret guards; ask mode prompts.", id="approval-description")
-                yield Static("Auto mode", id="execution-mode-description")
-                yield Static("TASK", id="prompt-mode-label")
                 yield Input(value="2048", id="max-output")
                 yield Input(value=str(self._requested_context_limit), id="context-limit")
                 yield Input(value=str(min(DEFAULT_SUBAGENT_CONTEXT, self._requested_context_limit)),

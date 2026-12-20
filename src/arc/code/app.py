@@ -896,7 +896,7 @@ class CodingAgentApp(App[None]):
 
         @tool
         def run_command(command: str, timeout_seconds: int = 90) -> dict[str, Any]:
-            """Run an opt-in shell command. Manual mode prompts; unattended modes allow only host-approved simple static-inspection commands. NOT sandboxed; command has the user's OS permissions."""
+            """Run a shell command. Work-only uses the network-isolated SDK sandbox; Build mode requires approval and runs with host permissions."""
             if getattr(self, "_plan_mode", False):
                 return {"ok": False, "denied": True, "message": "Plan mode is read-only."}
             settings = dict(self._current_settings)
@@ -2298,7 +2298,7 @@ class CodingAgentApp(App[None]):
                     "Work independently toward the user's objective. Do not ask follow-up questions unless "
                     "the task is impossible without an answer. Make sensible, reversible assumptions; inspect "
                     "the workspace first; implement the most useful complete result; review each proposed file "
-                    "change with the read-only subagent; run only tools allowed by the active unattended policy; "
+                    "change with the read-only subagent; run shell tools only inside the network-disabled OS sandbox; "
                     "do not claim tests were run unless they actually ran. Leave a concise summary of changes, "
                     "validation, and blockers.\n\nOBJECTIVE:\n" + prompt
                 )
@@ -2681,7 +2681,7 @@ class CodingAgentApp(App[None]):
         if command == "/work":
             self.query_one("#execution-mode", Select).value = "work"
             self._work_only = True
-            self._write_log("WORK-ONLY MODE · changes use subagent review and restricted shell commands.", "#fbbf24")
+            self._write_log("WORK-ONLY MODE · reviewed changes and shell/process commands run inside the OS sandbox.", "#fbbf24")
             return True
         if command == "/exit":
             self.exit()

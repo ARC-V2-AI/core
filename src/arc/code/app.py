@@ -699,7 +699,7 @@ class CodingAgentApp(App[None]):
             return self._sandbox
         factory = getattr(self.client, "sandbox", None)
         if not callable(factory):
-            raise RuntimeError("This inference-client version has no Bubblewrap sandbox API.")
+            raise RuntimeError("This inference-client version has no OS sandbox API (Bubblewrap support missing).")
         if network:
             try:
                 self._sandbox = factory(self.workspace, share_network=True)
@@ -1144,12 +1144,12 @@ class CodingAgentApp(App[None]):
                 raise ValueError("Command must contain 1–3000 characters")
             try:
                 sandbox = self._get_workspace_sandbox()
-                relative_cwd = cwd
-                if relative_cwd == "/workspace":
-                    relative_cwd = "."
-                elif relative_cwd.startswith("/workspace/"):
-                    relative_cwd = relative_cwd[len("/workspace/"):]
-                process = sandbox.start_process(command, cwd=relative_cwd)
+                cwd = cwd or "."
+                if cwd == "/workspace":
+                    cwd = "."
+                elif cwd.startswith("/workspace/"):
+                    cwd = cwd[len("/workspace/"):]
+                process = sandbox.start_process(command, cwd=cwd)
                 return {
                     "ok": True,
                     "sandbox": "bubblewrap",

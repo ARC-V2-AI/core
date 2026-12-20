@@ -13,8 +13,8 @@ def test_workspace_sandbox_is_created_once_and_reused(tmp_path: Path):
     sandbox = object()
 
     class FakeClient:
-        def sandbox(self, workspace):
-            created.append(Path(workspace))
+        def sandbox(self, workspace, **options):
+            created.append((Path(workspace), options))
             return sandbox
 
     app = SimpleNamespace(client=FakeClient(), workspace=tmp_path, _sandbox=None)
@@ -24,13 +24,13 @@ def test_workspace_sandbox_is_created_once_and_reused(tmp_path: Path):
 
     assert first is sandbox
     assert second is sandbox
-    assert created == [tmp_path]
+    assert created == [(tmp_path, {})]
 
 
 def test_work_mode_sandbox_factory_fails_closed_when_sdk_is_old(tmp_path: Path):
     app = SimpleNamespace(client=object(), workspace=tmp_path, _sandbox=None)
 
-    with pytest.raises(RuntimeError, match="no OS sandbox API"):
+    with pytest.raises(RuntimeError, match="Bubblewrap sandbox API"):
         CodingAgentApp._get_workspace_sandbox(app)
 
 
@@ -46,3 +46,26 @@ def test_work_only_shell_and_process_tools_use_the_sdk_sandbox():
     assert "def process_output(process_id: str)" in source
     assert "def stop_process(process_id: str)" in source
     assert "Work-only shell commands and long-running processes must use the SDK's Linux bubblewrap sandbox" in source
+
+
+
+def test_workspace_sandbox_can_explicitly_share_network(tmp_path: Path):
+    calls = []
+
+    class FakeClient:
+        def sandbox(self, workspace, **options):
+            calls.append((Path(workspace), options))
+            return object()
+
+    app = SimpleNamespace(
+        client=FakeClient(),
+        workspace=tmp_path,
+        _sandbox=None,
+        _sandbox_network=None,
+        _current_settings={"share_network": True},
+    )
+    sandbox = CodingAgentApp._get_workspace_sandbox(app)
+
+    assert sandbox is not None
+    assert calls == [(tmp_path, {"share_network": True})]
+    assert app._sandbox_network is True

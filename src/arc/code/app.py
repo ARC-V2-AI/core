@@ -163,23 +163,29 @@ class CodingAgentApp(App[None]):
     #main-pane { width: 3fr; min-width: 52; border: round #334155; padding: 1; background: #0d1425; }
     #side-pane { width: 52; min-width: 44; border: round #334155; padding: 1; margin-left: 1; height: 1fr; overflow-y: auto; background: #0d1425; }
     .section-title { color: #7dd3fc; text-style: bold; height: 1; margin-bottom: 1; }
-    #conversation { height: 1fr; min-height: 10; border: round #263449; padding: 0 1; scrollbar-gutter: stable; }
+    #conversation { height: 2fr; min-height: 9; border: round #263449; padding: 0 1; scrollbar-gutter: stable; }
+    #tool-calls-panel { height: 9; min-height: 6; border: round #263449; padding: 0 1; margin-top: 1; background: #101725; }
+    #tool-call-heading { height: 1; color: #9eacbd; text-style: bold; }
+    #tool-call-feed { height: 1fr; overflow-y: auto; }
+    .tool-call-card { height: auto; max-height: 12; margin-bottom: 1; border: round #263449; }
+    .tool-call-detail { height: auto; max-height: 9; overflow-y: auto; padding: 0 1; color: #aebccd; }
     #stream-panel { height: 6; min-height: 5; border: round #263449; padding: 0 1; background: #101725; }
     #stream-header { height: 1; }
+    #stream-marker { width: 2; color: #64748b; }
     #stream-status { width: 1fr; color: #d7dee8; }
     #stream-kind { width: 20; color: #8190a3; text-align: right; }
     #live-output { height: 4; min-height: 3; padding: 0 1; overflow-y: auto; color: #d7dee8; }
     #reasoning-panel { height: auto; max-height: 9; margin-top: 1; border: round #313d4d; }
     #reasoning-output { height: auto; max-height: 7; padding: 0 1; overflow-y: auto; color: #9aa8b8; }
-    #activity-panel { height: 9; min-height: 7; border: round #263449; padding: 0 1; margin-top: 1; background: #101725; }
+    #activity-panel { height: 13; min-height: 9; border: round #263449; padding: 0 1; margin-top: 1; background: #101725; }
     #activity-heading { height: 1; }
     #activity-title { width: 1fr; color: #9eacbd; text-style: bold; }
     #activity-count { width: auto; color: #718096; }
-    #activity-content { height: 6; }
-    #activity-events { width: 2fr; height: 6; }
-    #activity-detail-panel { width: 3fr; height: 6; padding: 0 1; border-left: solid #263449; }
+    #activity-content { height: 10; }
+    #activity-events { width: 2fr; height: 10; }
+    #activity-detail-panel { width: 3fr; height: 10; padding: 0 1; border-left: solid #263449; }
     #activity-detail-title { height: 1; color: #8190a3; text-style: bold; }
-    #activity-detail { height: 1fr; overflow-y: auto; color: #b7c1ce; }
+    #activity-detail { height: 9; overflow-y: auto; color: #b7c1ce; }
     #composer { height: 10; margin-top: 1; }
     #prompt-mode-label { height: 1; color: #8190a3; text-style: bold; }
     #prompt { height: 5; border: round #475569; }
@@ -203,7 +209,7 @@ class CodingAgentApp(App[None]):
     .setting-label { color: #94a3b8; margin-top: 1; height: 1; }
     .setting-help { color: #64748b; height: auto; margin: 0 0 1 0; }
     .setting-input { height: 3; width: 100%; }
-    #overflow-policy, #execution-mode, #approval-mode { width: 100%; }
+    #overflow-policy, #execution-mode, #approval-mode, #reasoning-effort { width: 100%; }
     .setting-subtitle { color: #9eacbd; text-style: bold; margin-top: 1; height: 1; }
     #runtime-details, #memory-details, #token-status, #usage-status { color: #b7c1ce; }
     DataTable { border: none; background: #101725; }
@@ -220,7 +226,10 @@ class CodingAgentApp(App[None]):
     #runtime-details { height: auto; min-height: 5; }
     #memory-panel { height: auto; min-height: 5; border: round #263449; padding: 1; margin-bottom: 1; }
     #memory-details { height: auto; min-height: 3; }
-    #subagent-preview { height: 7; overflow-y: auto; }
+    #subagent-task { height: auto; max-height: 4; color: #94a3b8; }
+    #subagent-preview { height: 8; overflow-y: auto; }
+    #subagent-context-panel { height: auto; margin-top: 1; border: round #263449; }
+    #subagent-context-details { height: auto; max-height: 8; overflow-y: auto; color: #aebccd; }
     #settings-panel { padding-bottom: 1; }
     #token-status, #usage-status, #subagent-token { height: auto; }
     Footer { background: #111827; }
@@ -258,6 +267,15 @@ class CodingAgentApp(App[None]):
         self._activity_order: list[str] = []
         self._selected_activity_id: str | None = None
         self._activity_follow_latest = True
+        self._tool_call_widgets: dict[str, dict[str, Any]] = {}
+        self._tool_call_order: list[str] = []
+        self._tool_call_started_at: dict[str, float] = {}
+        self._announced_tool_calls: set[str] = set()
+        self._stream_active = False
+        self._stream_status_base = "Ready for a task."
+        self._active_tool_call_id: str | None = None
+        self._pulse_phase = False
+        self._main_context_handoff: dict[str, Any] = {}
         self._current_reasoning = ""
         self.session_id = "arc-code-" + hashlib.sha256(str(self.workspace).encode()).hexdigest()[:20]
 
@@ -269,8 +287,13 @@ class CodingAgentApp(App[None]):
                 yield RichLog(
                     id="conversation", wrap=True, markup=False, highlight=False
                 )
+                with Vertical(id="tool-calls-panel"):
+                    yield Static("TOOL CALLS · expand a call to inspect its payload", id="tool-call-heading")
+                    with Vertical(id="tool-call-feed"):
+                        yield Static("No tool calls yet.", id="tool-call-empty", classes="muted")
                 with Vertical(id="stream-panel"):
                     with Horizontal(id="stream-header"):
+                        yield Static("·", id="stream-marker")
                         yield Static("Ready for a task.", id="stream-status")
                         yield Static("OUTPUT", id="stream-kind")
                     yield Static("The agent's response will appear here.", id="live-output", markup=False)
@@ -288,10 +311,8 @@ class CodingAgentApp(App[None]):
                         yield DataTable(id="activity-events", cursor_type="row", zebra_stripes=True)
                         with Vertical(id="activity-detail-panel"):
                             yield Static("EVENT DETAIL", id="activity-detail-title")
-                            yield Static(
-                                "Select a tool call to inspect its arguments and result.",
-                                id="activity-detail",
-                                markup=False,
+                            yield RichLog(
+                                id="activity-detail", wrap=True, markup=False, highlight=False
                             )
                 with Vertical(id="composer"):
                     yield Static("TASK", id="prompt-mode-label")
@@ -340,10 +361,11 @@ class CodingAgentApp(App[None]):
                 yield Static("TEMPORARY SUBAGENT", classes="section-title")
                 with Vertical(id="subagent-panel"):
                     yield Static("State: IDLE", id="subagent-state")
-                    yield Static(
-                        "No delegated task.", id="subagent-preview", markup=False
-                    )
+                    yield Static("No delegated task.", id="subagent-task", markup=False)
+                    yield RichLog(id="subagent-preview", wrap=True, markup=False, highlight=False)
                     yield Static("Usage: —", id="subagent-token", markup=False)
+                    with Collapsible(title="RUNTIME CONTEXT HANDOFF", id="subagent-context-panel", collapsed=True):
+                        yield Static("No context handoff has occurred.", id="subagent-context-details", markup=False)
                 yield Static("GENERATION SETTINGS", classes="section-title")
                 with Vertical(id="settings-panel"):
                     yield Static("Execution mode", classes="setting-label")
@@ -409,14 +431,27 @@ class CodingAgentApp(App[None]):
                         allow_blank=False,
                     )
                     yield Static("EXECUTION SAFEGUARDS", classes="setting-subtitle")
-                    with Horizontal(id="reasoning-row", classes="setting-toggle"):
-                        yield Static("Reasoning effort", classes="setting-toggle-label")
-                        yield Static("ON", id="reasoning-state", classes="setting-toggle-state")
-                        yield Switch(
-                            value=True,
-                            id="reasoning",
-                            tooltip="Send the runtime reasoning-effort hint with each request.",
-                        )
+                    yield Static("Reasoning effort", classes="setting-label")
+                    yield Select(
+                        [
+                            ("Auto · follow model template", "auto"),
+                            ("None · no reasoning", "none"),
+                            ("Low", "low"),
+                            ("Medium", "medium"),
+                            ("High", "high"),
+                        ],
+                        value="medium",
+                        id="reasoning-effort",
+                        classes="setting-input",
+                        allow_blank=False,
+                    )
+                    yield Static(
+                        "Effort is a request-level hint; the model template determines how it is applied.",
+                        id="reasoning-description",
+                        classes="setting-help",
+                    )
+                    yield Static("Tool-call output budget (tokens)", classes="setting-label")
+                    yield Input(value="4096", id="max-tool-call", classes="setting-input")
                     with Horizontal(id="shell-row", classes="setting-toggle"):
                         yield Static("Shell commands", classes="setting-toggle-label")
                         yield Static("OFF", id="shell-state", classes="setting-toggle-state")
@@ -513,14 +548,23 @@ class CodingAgentApp(App[None]):
         self._set_context_input("context-limit", context_limit)
         self._set_context_input("subagent-context-limit", subagent_context_limit)
         self.query_one("#max-output", Input).value = str(max_output_tokens)
+        reasoning_effort = str(self.query_one("#reasoning-effort", Select).value or "medium")
+        if reasoning_effort not in {"auto", "none", "low", "medium", "high"}:
+            reasoning_effort = "medium"
+        max_tool_call_tokens = integer(
+            "max-tool-call", 4096, 256, max(256, context_limit - 256)
+        )
+        self.query_one("#max-tool-call", Input).value = str(max_tool_call_tokens)
         return {
             "max_output_tokens": max_output_tokens,
+            "max_tool_call_tokens": max_tool_call_tokens,
             "context_limit": context_limit,
             "subagent_context_limit": subagent_context_limit,
+            "subagent_max_tool_call_tokens": min(
+                max_tool_call_tokens, max(256, subagent_context_limit // 8)
+            ),
             "temperature": temperature,
-            "reasoning_effort": "on"
-            if self.query_one("#reasoning", Switch).value
-            else "none",
+            "reasoning_effort": reasoning_effort,
             "context_overflow": overflow,
             "allow_shell": self.query_one("#allow-shell", Switch).value,
             "execution_mode": execution_mode,
@@ -552,7 +596,6 @@ class CodingAgentApp(App[None]):
         """Keep visible ON/OFF states synchronized with safety switches."""
         switch_id = event.switch.id
         status_ids = {
-            "reasoning": "reasoning-state",
             "allow-shell": "shell-state",
         }
         status_id = status_ids.get(switch_id or "")
@@ -596,6 +639,17 @@ class CodingAgentApp(App[None]):
             return
         if widget_id == "approval-mode":
             self._update_approval_description()
+        elif widget_id == "reasoning-effort":
+            descriptions = {
+                "auto": "Follow the model's native template behavior.",
+                "none": "Disable model-native reasoning when supported.",
+                "low": "Use a small reasoning budget.",
+                "medium": "Use a balanced reasoning budget.",
+                "high": "Allow a larger reasoning budget; model behavior remains template-dependent.",
+            }
+            self.query_one("#reasoning-description", Static).update(
+                descriptions.get(str(event.value), descriptions["medium"])
+            )
 
     def _update_approval_description(self) -> None:
         mode = str(self.query_one("#approval-mode", Select).value or "manual")
@@ -619,15 +673,20 @@ class CodingAgentApp(App[None]):
             )
         self.query_one("#approval-description", Static).update(text)
 
-    def _create_main_agent(self):
+    def _create_main_agent(self, settings: dict[str, Any] | None = None):
         assert self.client is not None
+        settings = settings or self._settings()
         tools = self._workspace_tools() + [self._delegate_tool()]
         return self.client.agent(
             instructions=MAIN_INSTRUCTIONS,
             tools=tools,
             max_iterations=8,
-            max_output_tokens=1024,
-            context_limit=self._requested_context_limit,
+            max_output_tokens=settings["max_output_tokens"],
+            max_tool_call_tokens=settings["max_tool_call_tokens"],
+            subagent_context_limit=settings["subagent_context_limit"],
+            subagent_max_tool_call_tokens=settings["subagent_max_tool_call_tokens"],
+            context_limit=settings["context_limit"],
+            reasoning_effort=settings["reasoning_effort"],
             context_overflow="truncate",
             tool_choice="auto",
             memory=True,

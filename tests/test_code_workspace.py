@@ -365,3 +365,62 @@ def test_write_and_edit_syntax_validation_is_deterministic(tmp_path: Path) -> No
     assert not _validate_workspace_text(tmp_path / "settings.json", '{"ok": }')["valid"]
     assert _validate_workspace_text(tmp_path / "pyproject.toml", '[project]\nname = "demo"')["valid"]
     assert not _validate_workspace_text(tmp_path / "pyproject.toml", '[project\n')["valid"]
+
+
+
+def test_attachment_picker_accepts_dropped_paths_and_external_files(tmp_path: Path) -> None:
+    from arc.code.app import CodingAgentApp
+
+    workspace = tmp_path / "workspace"
+    external = tmp_path / "Downloads" / "notes with spaces.txt"
+    workspace.mkdir()
+    external.parent.mkdir()
+    external.write_text("attachment", encoding="utf-8")
+    app = SimpleNamespace(workspace=workspace)
+
+    assert CodingAgentApp._resolve_attachment_path(app, str(external)) == external.resolve()
+    file_uri = external.as_uri()
+    assert CodingAgentApp._resolve_attachment_path(app, file_uri) == external.resolve()
+    assert CodingAgentApp._resolve_attachment_path(app, "notes.txt") == (workspace / "notes.txt").resolve()
+
+
+def test_attachment_dialog_supports_path_drop_and_native_picker() -> None:
+    app_path = Path(__file__).parents[1] / "src" / "arc" / "code" / "app.py"
+    source = app_path.read_text(encoding="utf-8")
+    assert "class AttachmentScreen" in source
+    assert "Drop a file from your desktop into this path field" in source
+    assert '"zenity"' in source
+    assert '"kdialog"' in source
+    assert "self.push_screen(AttachmentScreen()" in source
+    assert "def _resolve_attachment_path" in source
+
+
+def test_voice_stop_uses_stt_endpoint_and_inserts_editable_prompt_text() -> None:
+    app_path = Path(__file__).parents[1] / "src" / "arc" / "code" / "app.py"
+    source = app_path.read_text(encoding="utf-8")
+    voice = source.split("def _stop_voice_recording_worker", 1)[1].split(
+        "def _insert_transcribed_text", 1
+    )[0]
+    assert "self.client.audio.transcribe(path)" in voice
+    assert "_attach_file_worker" not in voice
+    assert "self._insert_transcribed_text, transcript" in voice
+    insert = source.split("def _insert_transcribed_text", 1)[1].split(
+        "def _reset_voice_record_button", 1
+    )[0]
+    assert 'prompt.text = f"{existing}\\n{transcript}" if existing else transcript' in insert
+    assert "prompt.focus()" in insert
+
+
+def test_assistant_final_answers_render_markdown_and_code_blocks() -> None:
+    app_path = Path(__file__).parents[1] / "src" / "arc" / "code" / "app.py"
+    source = app_path.read_text(encoding="utf-8")
+    end_turn = source.split("def _end_turn", 1)[1].split("def ", 1)[0]
+    assert "from rich.markdown import Markdown" in end_turn
+    assert "log.write(Markdown(result" in end_turn
+
+
+def test_auto_sandbox_is_preflighted_and_reports_configuration() -> None:
+    app_path = Path(__file__).parents[1] / "src" / "arc" / "code" / "app.py"
+    source = app_path.read_text(encoding="utf-8")
+    assert "sandbox.status()" in source
+    assert "Sandbox ready" in source or "Sandbox unavailable" in source

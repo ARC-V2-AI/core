@@ -99,7 +99,7 @@ def _validate_workspace_text(path: Path, content: str) -> dict[str, Any]:
             "check": "skipped",
             "warning": f"Optional validator unavailable: {exc}",
         }
-    except (SyntaxError, ValueError) as exc:
+    except Exception as exc:
         return {"valid": False, "check": suffix.lstrip(".") + " syntax", "error": str(exc)}
     return {"valid": True, "check": "not applicable"}
 

@@ -694,8 +694,113 @@ class ApprovalScreen(ModalScreen[bool]):
                     "diff_lines": len(diff.splitlines())}
 
         @tool
+        def edit_file(
+            path: str, old_string: str, new_string: str, replace_all: bool = False
+        ) -> dict[str, Any]:
+            """Apply an exact, focused text edit to a workspace file."""
+            if self._plan_mode:
+                return {"ok": False, "denied": True, "message": "Plan mode is read-only."}
+            if not old_string:
+                return {"ok": False, "message": "old_string must not be empty."}
+            target = self._resolve_workspace_path(path)
+            if is_sensitive_path(target) or target.suffix.casefold() in DOCUMENT_SUFFIXES:
+                return {"ok": False, "denied": True, "message": "Refusing to edit a credential or binary document."}
+            if not target.is_file():
+                return {"ok": False, "message": f"File not found: {path}. Create it with write_file first."}
+            try:
+                previous = target.read_text(encoding="utf-8")
+            except UnicodeDecodeError:
+                return {"ok": False, "message": f"{path} is not UTF-8 text."}
+            occurrences = previous.count(old_string)
+            if occurrences == 0:
+                return {
+                    "ok": False, "message": f"Exact text not found in {path}. Re-read the file and copy the exact section."
+                }
+            if not replace_all and occurrences != 1:
+                return {
+                    "ok": False,
+                    "message": f"Found {occurrences} matches in {path}. Supply a larger unique old_string or set replace_all=true.",
+                }
+            updated = previous.replace(old_string, new_string) if replace_all else previous.replace(old_string, new_string, 1)
+            if len(updated) > 1_000_000:
+                return {"ok": False, "message": "Edited file would exceed the 1 MB tool limit."}
+            relative = str(target.relative_to(self.workspace))
+            diff = unified_file_diff(relative, previous, updated)
+            if not self._approve_workspace_write(
+                "Edit workspace file",
+                f"Path: {relative}\nReplacements: {occurrences if replace_all else 1}\n\n{diff[:8_000]}",
+                "The focused edit is confined to the selected workspace.",
+            ):
+                return {"ok": False, "denied": True, "message": "Edit was not approved. Do not retry."}
+            target = self._resolve_workspace_path(path)
+            atomic_write_text(target, updated)
+            validation = "not applicable"
+            try:
+                suffix = target.suffix.casefold()
+                if suffix == ".py":
+                    ast.parse(updated, filename=relative)
+                    validation = "python syntax valid"
+                elif suffix == ".json":
+                    json.loads(updated)
+                    validation = "json valid"
+                elif suffix == ".toml":
+                    import tomllib
+                    tomllib.loads(updated)
+                    validation = "toml valid"
+            except (SyntaxError, ValueError) as exc:
+                # The edit is already saved so the agent can inspect and repair it.
+                return {
+                    "ok": False, "path": relative, "written": True,
+                    "validation_error": str(exc),
+                    "message": f"Edit saved, but {validation if validation != 'not applicable' else 'syntax'} validation failed. Fix this exact error before continuing.",
+                }
+            return {
+                "ok": True, "path": relative, "replacements": occurrences if replace_all else 1,
+                "validation": validation, "diff_lines": len(diff.splitlines()),
+            }
+
+        @tool
+        def browser_screenshot(
+            url: str, path: str = "artifacts/preview.png", full_page: bool = True
+        ) -> dict[str, Any]:
+            """Capture a local development-server screenshot. Only localhost URLs are allowed."""
+            parsed = urlparse(url)
+            if parsed.scheme not in {"http", "https"} or parsed.hostname not in {"localhost", "127.0.0.1", "::1"}:
+                return {"ok": False, "denied": True, "message": "Browser screenshots are limited to localhost/127.0.0.1/::1 URLs."}
+            target = self._resolve_workspace_path(path)
+            if target.suffix.casefold() != ".png" or is_sensitive_path(target):
+                return {"ok": False, "message": "Screenshot path must be a non-sensitive .png workspace path."}
+            try:
+                from playwright.sync_api import sync_playwright
+            except ImportError:
+                return {
+                    "ok": False, "missing_dependency": "playwright",
+                    "message": "Install Playwright and its Chromium browser in the host environment to enable browser_screenshot.",
+                }
+            target.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                with sync_playwright() as playwright:
+                    browser = playwright.chromium.launch(headless=True)
+                    page = browser.new_page(viewport={"width": 1440, "height": 900}, device_scale_factor=1)
+                    response = page.goto(url, wait_until="domcontentloaded", timeout=20_000)
+                    page.wait_for_timeout(500)
+                    page.screenshot(path=str(target), full_page=bool(full_page), animations="disabled")
+                    title = page.title()
+                    status = response.status if response is not None else None
+                    browser.close()
+                return {
+                    "ok": True, "url": url, "path": str(target.relative_to(self.workspace)),
+                    "title": title, "http_status": status, "bytes": target.stat().st_size,
+                }
+            except Exception as exc:
+                return {
+                    "ok": False, "error": type(exc).__name__, "message": str(exc)[:800],
+                    "hint": "Check that the dev server is running and that sandbox network sharing is enabled for localhost preview.",
+                }
+
+        @tool
         def run_command(command: str, timeout_seconds: int = 90) -> dict[str, Any]:
-            """Run a shell command. Work-only uses the network-isolated SDK sandbox; Build mode requires approval and runs with host permissions."""
+            """Run a shell command inside the SDK Bubblewrap sandbox in Auto mode; Ask mode prompts before host execution."""
             if getattr(self, "_plan_mode", False):
                 return {"ok": False, "denied": True, "message": "Plan mode is read-only."}
             settings = dict(self._current_settings)
@@ -722,29 +827,8 @@ class ApprovalScreen(ModalScreen[bool]):
                         "sandbox_unavailable": True,
                         "message": f"Work-only shell blocked: {exc}",
                     }
-                reviewed, review = self._review_with_subagent(
-                    "Review sandboxed shell command",
-                    proposal
-                    + "\n\nExecution boundary: Linux bubblewrap sandbox; the project workspace "
-                    "is the only writable host bind; network and host identity files are unavailable. "
-                    "Review for destructive workspace changes and unnecessary commands.",
-                )
-                self.call_from_thread(self._upsert_activity, {
-                    "id": f"sandbox-command-{time.time_ns()}",
-                    "time": time.strftime("%H:%M:%S"),
-                    "event": "Sandbox command review",
-                    "tool": "run_command",
-                    "state": "APPROVED" if reviewed else "REJECTED",
-                    "arguments": {"command": command, "timeout_seconds": timeout},
-                    "result": review,
-                    "agent": "SYSTEM",
-                })
-                if not reviewed:
-                    return {
-                        "ok": False,
-                        "denied": True,
-                        "message": "The read-only subagent rejected this sandboxed command. Do not retry.",
-                    }
+                # The OS sandbox is the enforcement boundary. Do not spend a
+                # model round-trip reviewing every harmless mkdir/cat/ls command.
                 try:
                     completed = sandbox.run(command, timeout_s=timeout)
                 except Exception as exc:
@@ -862,14 +946,12 @@ class ApprovalScreen(ModalScreen[bool]):
                 raise ValueError("Command must contain 1–3000 characters")
             try:
                 sandbox = self._get_workspace_sandbox()
-                reviewed, review = self._review_with_subagent(
-                    "Review sandboxed process start",
-                    f"Working directory: {self.workspace}\nCommand: {command}\n"
-                    "This starts inside a bubblewrap sandbox with network disabled.",
-                )
-                if not reviewed:
-                    return {"ok": False, "denied": True, "message": "Process start rejected by subagent review."}
-                process = sandbox.start_process(command, cwd=cwd)
+                relative_cwd = cwd
+                if relative_cwd == "/workspace":
+                    relative_cwd = "."
+                elif relative_cwd.startswith("/workspace/"):
+                    relative_cwd = relative_cwd[len("/workspace/"):]
+                process = sandbox.start_process(command, cwd=relative_cwd)
                 return {
                     "ok": True,
                     "sandbox": "bubblewrap",
@@ -877,7 +959,6 @@ class ApprovalScreen(ModalScreen[bool]):
                     "pid": process.pid,
                     "command": process.command,
                     "started_at": process.started_at,
-                    "review": review,
                 }
             except Exception as exc:
                 return {"ok": False, "sandbox": "bubblewrap", "error": type(exc).__name__, "message": str(exc)}
@@ -935,7 +1016,10 @@ class ApprovalScreen(ModalScreen[bool]):
         tools = [list_files, read_file, search_text, git_status, git_diff]
         if read_only:
             return tools
-        return tools + [write_file, run_command, start_process, process_status, process_output, stop_process]
+        return tools + [
+            write_file, edit_file, run_command, start_process, process_status,
+            process_output, stop_process, browser_screenshot,
+        ]
 
     def _delegate_tool(self):
         @tool

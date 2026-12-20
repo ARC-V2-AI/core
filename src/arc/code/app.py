@@ -1167,6 +1167,101 @@ class CodingAgentApp(App[None]):
                 "result": None,
                 "agent": agent_name,
             })
+        elif event_type == "context_compaction_started":
+            prompt_tokens = event.data.get("prompt_tokens")
+            context_window = event.data.get("context_window")
+            details = {
+                "prompt_tokens": prompt_tokens,
+                "context_window": context_window,
+                "retained_turns": event.data.get("retained_turns"),
+            }
+            self.call_from_thread(
+                self._set_stream_status,
+                "Compressing conversation history before the next request",
+                "CONTEXT",
+            )
+            self.call_from_thread(self._upsert_activity, {
+                "id": f"context-compact-start-{agent_name}-{event.timestamp}",
+                "time": time.strftime("%H:%M:%S"),
+                "event": "Compressing conversation history",
+                "tool": "context_compaction",
+                "state": "RUNNING",
+                "arguments": details,
+                "result": "The older transcript is being summarized before inference resumes.",
+                "agent": agent_name,
+            })
+        elif event_type == "context_compaction_summary_started":
+            self.call_from_thread(
+                self._set_stream_status,
+                "Summarizing earlier turns · preparing context",
+                "CONTEXT",
+            )
+            self.call_from_thread(self._upsert_activity, {
+                "id": f"context-summary-{agent_name}-{event.timestamp}",
+                "time": time.strftime("%H:%M:%S"),
+                "event": "Summarizing earlier turns",
+                "tool": "context_summary",
+                "state": "RUNNING",
+                "arguments": {"archived_messages": event.data.get("archived_messages")},
+                "result": "The summary is generated before the new coding request is sent.",
+                "agent": agent_name,
+            })
+        elif event_type == "context_compaction_fallback":
+            reason = str(event.data.get("reason") or "The model did not return a usable JSON summary.")
+            reason_type = str(event.data.get("reason_type") or "invalid_summary")
+            self.call_from_thread(
+                self._set_stream_status,
+                "Using a deterministic context summary · continuing",
+                "FALLBACK",
+            )
+            self.call_from_thread(self._upsert_activity, {
+                "id": f"context-fallback-{agent_name}-{event.timestamp}",
+                "time": time.strftime("%H:%M:%S"),
+                "event": "Fallback context summary",
+                "tool": "context_summary",
+                "state": "WARNING",
+                "arguments": {"reason_type": reason_type},
+                "result": reason,
+                "agent": agent_name,
+            })
+        elif event_type == "context_compaction_completed":
+            source = str(event.data.get("summary_source") or "model")
+            self.call_from_thread(
+                self._set_stream_status,
+                "Context ready · continuing with your task",
+                "CONTEXT",
+            )
+            self.call_from_thread(self._upsert_activity, {
+                "id": f"context-complete-{agent_name}-{event.timestamp}",
+                "time": time.strftime("%H:%M:%S"),
+                "event": "Context compression complete",
+                "tool": "context_compaction",
+                "state": "DONE",
+                "arguments": {
+                    "archived_messages": event.data.get("archived_messages"),
+                    "retained_messages": event.data.get("retained_messages"),
+                    "summary_source": source,
+                },
+                "result": "The coding request can now proceed.",
+                "agent": agent_name,
+            })
+        elif event_type == "context_compaction_failed":
+            message = str(event.data.get("message") or "Context compaction failed.")
+            self.call_from_thread(
+                self._set_stream_status,
+                "Context compression failed · inspect event details",
+                "ERROR",
+            )
+            self.call_from_thread(self._upsert_activity, {
+                "id": f"context-failed-{agent_name}-{event.timestamp}",
+                "time": time.strftime("%H:%M:%S"),
+                "event": "Context compression failed",
+                "tool": "context_compaction",
+                "state": "FAILED",
+                "arguments": {"error_type": event.data.get("error_type")},
+                "result": message,
+                "agent": agent_name,
+            })
         elif event_type == "agent_completed":
             self.call_from_thread(self._upsert_activity, {
                 "id": f"agent-complete-{agent_name}-{event.timestamp}",

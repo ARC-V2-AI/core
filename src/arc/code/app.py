@@ -1448,14 +1448,14 @@ class CodingAgentApp(App[None]):
             self.call_from_thread(self._upsert_activity, {
                 "id": f"agent-complete-{agent_name}-{event.timestamp}",
                 "time": time.strftime("%H:%M:%S"),
-                "event": f"{agent_name.title()} completed",
+                "event": f"{agent_name.title()} returned · verifying result",
                 "tool": "agent_completed",
-                "state": "DONE",
+                "state": "VERIFY",
                 "arguments": {},
                 "result": None,
                 "agent": agent_name,
             })
-            self.call_from_thread(self._set_stream_status, "Task completed", "DONE")
+            self.call_from_thread(self._set_stream_status, "Verifying final result", "VERIFY")
         elif event_type.startswith("subagent_"):
             self.call_from_thread(
                 self._handle_subagent_sdk_event, event_type, dict(event.data or {})
@@ -2024,8 +2024,9 @@ class CodingAgentApp(App[None]):
         if result:
             log.write(Text("ARC", style="bold #86efac"))
             log.write(Text(result, style="#d1fae5"))
-        elif error:
-            log.write(Text(f"REQUEST FAILED · {error}", style="bold #fca5a5"))
+        if error:
+            label = "TASK NOT VERIFIED" if result else "REQUEST FAILED"
+            log.write(Text(f"{label} · {error}", style="bold #fca5a5"))
         self.query_one("#live-output", Static).update("Ready for the next task.")
         self._set_stream_status(
             "Task failed · inspect the conversation" if error else "Task completed",

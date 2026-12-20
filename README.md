@@ -232,7 +232,7 @@ arc code
 arc code ~/Projects/my-project
 ```
 
-ARC Code streams responses, displays context-window and token usage, reads source files and supported PDF/Office/image/audio/video documents through Inference Runtime, and delegates bounded read-only tasks to subagents. File edits show a unified diff and require approval; shell access is opt-in and every command requires approval.
+ARC Code streams responses, separates model reasoning from final output, and records tool lifecycle events in a selectable activity inspector. It displays context and token usage, summarizes process/GPU resources, reads source files and supported PDF/Office/image/audio/video documents through Inference Runtime, and delegates bounded tasks to subagents. Build, Plan and Work-only modes support manual approval, read-only subagent review or a guarded no-prompt policy. Shell access is opt-in and is never sandboxed by the UI.
 
 ARC Code requires the `inference-runtime` and `memory` services. On first launch it offers to install missing services through ARC Forge. Install them manually with `arc install inference-runtime` and `arc install memory`.
 
@@ -310,7 +310,7 @@ The current Core focus is the foundational service environment:
 - Forge-based service installation and management
 - Service Runner integration
 
-Automated tests are not yet implemented.
+A focused set of workspace and ARC Code regression tests exists; broader integration and interactive terminal UI tests remain incomplete.
 
 ---
 
@@ -332,3 +332,22 @@ See [`LICENSE`](./LICENSE) for the full license text.
 
 **ARC V2 Core**  
 *The operating core of ARC V2.*
+
+
+### ARC Code modes and activity
+
+ARC Code includes three execution modes:
+
+- **Build** — interactive coding with the configured approval policy.
+- **Plan** — read-only inspection and planning.
+- **Work-only** — bounded unattended work. Proposed file changes are reviewed by a read-only subagent; automatic shell execution is limited to static Git inspection and non-mutating Ruff checks.
+
+The activity panel records agent and tool lifecycle events. Select a row to inspect bounded tool arguments, results, errors, and duration. Model reasoning is displayed separately from the final response.
+
+Approval policies:
+
+- **Manual** asks before each file write and shell command.
+- **Subagent review** asks a read-only subagent to inspect proposed file changes. Shell commands outside the unattended allowlist still require manual approval in Build mode.
+- **No approval** removes write prompts, but workspace confinement, sensitive-file checks, binary-file restrictions, size limits, and the unattended shell allowlist remain active.
+
+Automatic subagent review is a quality check, not a security sandbox or a guarantee that a change is safe. Interactive shell commands still run with the current user's operating-system permissions.

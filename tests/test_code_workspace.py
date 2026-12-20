@@ -123,6 +123,65 @@ def test_generation_settings_use_constrained_controls_and_visible_switch_rows() 
     assert 'classes="setting-toggle"' in source
     assert 'id="reasoning-state"' in source
     assert 'id="shell-state"' in source
-    assert 'id="plan-state"' in source
+    assert 'id="execution-mode"' in source
+    assert 'id="approval-mode"' in source
     assert "def on_switch_changed" in source
-    assert 'self.query_one("#allow-shell", Switch).disabled = self.query_one(' in source
+    assert "def on_select_changed" in source
+    assert "def _update_approval_description" in source
+
+
+
+def test_unattended_command_policy_allows_only_non_mutating_inspection() -> None:
+    from arc.code.policy import unattended_command_policy
+
+    assert unattended_command_policy("git status --short")[0]
+    assert unattended_command_policy("git diff --stat")[0]
+    assert unattended_command_policy("ruff check --no-cache src")[0]
+    assert not unattended_command_policy("ruff check src")[0]
+    assert not unattended_command_policy("python -m compileall -q src")[0]
+    assert not unattended_command_policy("pytest")[0]
+    assert not unattended_command_policy("rm -rf build")[0]
+    assert not unattended_command_policy("python -c 'print(1)'")[0]
+    assert not unattended_command_policy("git status; rm -rf .")[0]
+    assert not unattended_command_policy("git status" + chr(13) + "rm -rf .")[0]
+    assert not unattended_command_policy("git status" + chr(10) + "rm -rf .")[0]
+
+
+def test_activity_detail_is_bounded_and_expandable() -> None:
+    app_path = Path(__file__).parents[1] / "src" / "arc" / "code" / "app.py"
+    source = app_path.read_text(encoding="utf-8")
+    assert "DataTable.RowSelected" in source
+    assert "MAX_EVENT_DETAIL_CHARS" in source
+    assert "tool_call_started" in source
+    assert "tool_call_completed" in source
+    assert "MODEL REASONING" in source
+    assert "Request submitted · waiting" in source
+    assert "Thinking · waiting for the first token" in source
+    assert "agent_started" in source
+    assert "runtime_request_submitted" in source
+    assert "agent_completed" in source
+    assert "_activity_follow_latest" in source
+    assert "table.move_cursor(row=selected_row, column=0, scroll=True)" in source
+    assert "terminal_states" in source
+    assert 'if existing_state in terminal_states and incoming_state == "RUNNING":' in source
+
+
+def test_unattended_work_mode_requires_subagent_review() -> None:
+    app_path = Path(__file__).parents[1] / "src" / "arc" / "code" / "app.py"
+    source = app_path.read_text(encoding="utf-8")
+    assert 'if execution_mode == "work":' in source
+    assert 'approval_mode = "review"' in source
+    assert "def _review_with_subagent" in source
+    assert "When uncertain, REJECT." in source
+
+
+
+def test_activity_payloads_are_serialized_and_truncated_before_storage() -> None:
+    from arc.code.app import _bounded_activity_value
+
+    assert '"path": "src/main.py"' in _bounded_activity_value({"path": "src/main.py"})
+    payload = _bounded_activity_value("x" * 5_000)
+    assert payload is not None
+    assert len(payload) < 2_500
+    assert payload.endswith("[truncated]")
+    assert _bounded_activity_value(None) is None

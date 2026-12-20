@@ -129,397 +129,106 @@ class ApprovalScreen(ModalScreen[bool]):
         self.warning_text = warning
 
     def compose(self) -> ComposeResult:
-        with Vertical(id="approval-box"):
-            yield Static(self.title_text, id="approval-title")
-            yield Static(self.detail_text, id="approval-detail", markup=False)
-            if self.warning_text:
-                yield Static(self.warning_text, id="approval-warning", markup=False)
-            with Horizontal(id="approval-buttons"):
-                yield Button("Deny", id="deny", variant="error")
-                yield Button("Approve once", id="approve", variant="success")
-
-    def on_button_pressed(self, event: Button.Pressed) -> None:
-        self.dismiss(event.button.id == "approve")
-
-    def action_deny(self) -> None:
-        self.dismiss(False)
-
-
-class SessionChoiceScreen(ModalScreen[str]):
-    """Ask before reopening the previous workspace conversation."""
-
-    BINDINGS = [("escape", "new_session", "New session")]
-    CSS = """
-    SessionChoiceScreen { align: center middle; background: $background 80%; }
-    #session-choice-box { width: 64; max-width: 90%; height: auto;
-                          padding: 1 2; border: thick $accent; background: $surface; }
-    #session-choice-title { text-style: bold; color: $text; margin-bottom: 1; }
-    #session-choice-detail { color: $text-muted; height: auto; margin-bottom: 1; }
-    #session-choice-buttons { height: 3; align-horizontal: right; }
-    #session-choice-buttons Button { margin-left: 1; }
-    """
-
-    def __init__(self, workspace_name: str, session_id: str) -> None:
-        super().__init__()
-        self.workspace_name = workspace_name
-        self.session_id = session_id
-
-    def compose(self) -> ComposeResult:
-        with Vertical(id="session-choice-box"):
-            yield Static("Previous session found", id="session-choice-title")
-            yield Static(
-                f"{self.workspace_name} · {self.session_id}\nResume the previous conversation, or start fresh? "
-                "The old session will remain saved either way.",
-                id="session-choice-detail",
-                markup=False,
-            )
-            with Horizontal(id="session-choice-buttons"):
-                yield Button("New session", id="new-session")
-                yield Button("Resume", id="resume-session", variant="primary")
-
-    def on_button_pressed(self, event: Button.Pressed) -> None:
-        self.dismiss("resume" if event.button.id == "resume-session" else "new")
-
-    def action_new_session(self) -> None:
-        self.dismiss("new")
-
-
-class CodingAgentApp(App[None]):
-    TITLE = "ARC V2 · Coding Agent"
-    SUB_TITLE = "Local inference · client-owned agent state · temporary subagents"
-    # Priority bindings are evaluated ahead of focused-widget bindings. This is
-    # important because TextArea handles several Ctrl-key combinations itself.
-    BINDINGS = [
-        Binding("f2", "send_prompt", "Send", show=True, priority=True),
-        Binding("ctrl+enter", "send_prompt", "Send", show=False, priority=True),
-        Binding("ctrl+shift+enter", "send_prompt", "Send", show=False, priority=True),
-        Binding("f6", "clear_history", "Clear history", show=True, priority=True),
-        Binding("ctrl+l", "clear_history", "Clear history", show=False, priority=True),
-        Binding(
-            "ctrl+shift+l", "clear_history", "Clear history", show=False, priority=True
-        ),
-        Binding("f5", "refresh_runtime", "Refresh runtime", show=True, priority=True),
-        Binding("ctrl+q", "quit", "Quit", show=True, priority=True),
-    ]
-
-    CSS = """
-    Screen { background: #0b1020; color: #dce5f2; }
-    #workspace { height: 1fr; padding: 0 1 1 1; }
-    #main-pane { width: 3fr; min-width: 52; border: round #334155; padding: 1; background: #0d1425; }
-    #side-pane { width: 52; min-width: 44; border: round #334155; padding: 1; margin-left: 1; height: 1fr; overflow-y: auto; background: #0d1425; }
-    .section-title { color: #7dd3fc; text-style: bold; height: 1; margin-bottom: 1; }
-    #conversation { height: 2fr; min-height: 9; border: round #263449; padding: 0 1; scrollbar-gutter: stable; }
-    #tool-calls-panel { height: 9; min-height: 6; border: round #263449; padding: 0 1; margin-top: 1; background: #101725; }
-    #tool-call-heading { height: 1; color: #9eacbd; text-style: bold; }
-    #tool-call-feed { height: 1fr; overflow-y: auto; }
-    .tool-call-card { height: auto; max-height: 12; margin-bottom: 1; border: round #263449; }
-    .tool-call-detail { height: auto; max-height: 9; overflow-y: auto; padding: 0 1; color: #aebccd; }
-    #stream-panel { height: 6; min-height: 5; border: round #263449; padding: 0 1; background: #101725; }
-    #stream-header { height: 1; }
-    #stream-marker { width: 2; color: #64748b; }
-    #stream-status { width: 1fr; color: #d7dee8; }
-    #stream-kind { width: 20; color: #8190a3; text-align: right; }
-    #live-output { height: 4; min-height: 3; padding: 0 1; overflow-y: auto; color: #d7dee8; }
-    #reasoning-panel { height: auto; max-height: 9; margin-top: 1; border: round #313d4d; }
-    #reasoning-output { height: auto; max-height: 7; padding: 0 1; overflow-y: auto; color: #9aa8b8; }
-    #activity-panel { height: 13; min-height: 9; border: round #263449; padding: 0 1; margin-top: 1; background: #101725; }
-    #activity-heading { height: 1; }
-    #activity-title { width: 1fr; color: #9eacbd; text-style: bold; }
-    #activity-count { width: auto; color: #718096; }
-    #activity-content { height: 10; }
-    #activity-events { width: 2fr; height: 10; }
-    #activity-detail-panel { width: 3fr; height: 10; padding: 0 1; border-left: solid #263449; }
-    #activity-detail-title { height: 1; color: #8190a3; text-style: bold; }
-    #activity-detail { height: 9; overflow-y: auto; color: #b7c1ce; }
-    #composer { height: 10; margin-top: 1; }
-    #prompt-mode-label { height: 1; color: #8190a3; text-style: bold; }
-    #prompt { height: 5; border: round #475569; }
-    #buttons { height: 3; margin-top: 1; align-vertical: middle; }
-    #buttons Button { height: 3; min-width: 13; margin-right: 1; }
-    #send { min-width: 21; }
-    #refresh { min-width: 20; }
-    #quit { min-width: 10; }
-    Button:focus { text-style: bold; border: round #7dd3fc; }
-    Button:disabled { opacity: 60%; }
-    #token-panel, #agent-panel, #subagent-panel, #runtime-panel, #settings-panel {
-        border: round #263449; padding: 1; margin-bottom: 1; height: auto;
-        background: #0e1628;
-    }
-    .muted { color: #94a3b8; }
-    .metric { color: #e2e8f0; }
-    .user-line { color: #93c5fd; text-style: bold; }
-    .assistant-line { color: #86efac; text-style: bold; }
-    .tool-line { color: #fcd34d; }
-    .error-line { color: #fca5a5; }
-    .setting-label { color: #94a3b8; margin-top: 1; height: 1; }
-    .setting-help { color: #64748b; height: auto; margin: 0 0 1 0; }
-    .setting-input { height: 3; width: 100%; }
-    #overflow-policy, #execution-mode, #approval-mode, #reasoning-effort { width: 100%; }
-    .setting-subtitle { color: #9eacbd; text-style: bold; margin-top: 1; height: 1; }
-    #runtime-details, #memory-details, #token-status, #usage-status { color: #b7c1ce; }
-    DataTable { border: none; background: #101725; }
-    DataTable > .datatable--header { color: #8190a3; background: #101725; }
-    DataTable > .datatable--cursor { background: #243248; }
-    .setting-toggle {
-        width: 100%; height: 3; margin-top: 1; padding: 0 1;
-        border: round #263449; background: #111b2e; align-vertical: middle;
-    }
-    .setting-toggle-label { width: 1fr; height: 1; color: #cbd5e1; content-align: left middle; }
-    .setting-toggle-state { width: 8; height: 1; text-align: right; content-align: right middle; }
-    .setting-toggle Switch { width: auto; height: auto; margin-left: 1; border: none; padding: 0; }
-    #runtime-panel { height: auto; min-height: 7; }
-    #runtime-details { height: auto; min-height: 5; }
-    #memory-panel { height: auto; min-height: 5; border: round #263449; padding: 1; margin-bottom: 1; }
-    #memory-details { height: auto; min-height: 3; }
-    #subagent-task { height: auto; max-height: 4; color: #94a3b8; }
-    #subagent-preview { height: 8; overflow-y: auto; }
-    #subagent-context-panel { height: auto; margin-top: 1; border: round #263449; }
-    #subagent-context-details { height: auto; max-height: 8; overflow-y: auto; color: #aebccd; }
-    #settings-panel { padding-bottom: 1; }
-    #token-status, #usage-status, #subagent-token { height: auto; }
-    Footer { background: #111827; }
-    """
-
-    def __init__(self, url: str, workspace: Path) -> None:
-        super().__init__()
-        self.url = url
-        self.workspace = workspace.expanduser().resolve()
-        self.client: InferenceClient | None = None
-        self.main_agent: Any = None
-        self._sandbox: Any = None
-        self.model_name = "connecting"
-        self._requested_context_limit = _env_context_limit()
-        self.context_capacity = self._requested_context_limit
-        self._context_input_dirty = False
-        self._programmatic_context_value: str | None = None
-        self._updating_context_inputs = False
-        self._runtime_status: dict[str, Any] = {}
-        self._runtime_memory: dict[str, Any] = {}
-        self._busy = False
-        self._current_output = ""
-        self._approval_counter = 0
-        self._usage_totals = {
-            "prompt_tokens": 0,
-            "completion_tokens": 0,
-            "total_tokens": 0,
-        }
-        self._last_context: dict[str, Any] = {}
-        self._active_subagent = False
-        self._current_settings: dict[str, Any] = {}
-        self._current_tool_agent = "MAIN"
-        self._plan_mode = False
-        self._work_only = False
-        self._activity_items: dict[str, dict[str, Any]] = {}
-        self._activity_order: list[str] = []
-        self._selected_activity_id: str | None = None
-        self._activity_follow_latest = True
-        self._tool_call_widgets: dict[str, dict[str, Any]] = {}
-        self._tool_call_order: list[str] = []
-        self._tool_call_started_at: dict[str, float] = {}
-        self._announced_tool_calls: set[str] = set()
-        self._stream_active = False
-        self._stream_status_base = "Ready for a task."
-        self._active_tool_call_id: str | None = None
-        self._pulse_phase = False
-        self._main_context_handoff: dict[str, Any] = {}
-        self._current_reasoning = ""
-        self._session_marker = self.workspace / ".arc" / "session.json"
-        try:
-            marker = json.loads(self._session_marker.read_text(encoding="utf-8"))
-            self.session_id = str(marker.get("session_id") or "")
-        except (OSError, ValueError, TypeError):
-            self.session_id = ""
-        self._legacy_session_id = "arc-code-" + hashlib.sha256(str(self.workspace).encode()).hexdigest()[:20]
-        if not self.session_id:
-            self.session_id = self._legacy_session_id
-        self._pending_attachment_context = ""
-        self._sandbox_network: bool | None = None
-
-    def compose(self) -> ComposeResult:
         yield Header(show_clock=True)
-        with Horizontal(id="workspace"):
-            with Vertical(id="main-pane"):
-                yield Static("WORKSPACE / CONVERSATION", classes="section-title")
-                yield RichLog(
-                    id="conversation", wrap=True, markup=False, highlight=False
+        with Vertical(id="main-pane"):
+            with Horizontal(id="topbar"):
+                yield Static(f"ARC  /  {self.workspace.name}", id="project-label")
+                yield Select(
+                    [("Auto · sandbox", "work"), ("Ask before actions", "build"), ("Plan", "plan")],
+                    value="work", id="execution-mode", allow_blank=False,
                 )
+                yield Select(
+                    [("Native tools", "native"), ("Programmatic tools", "programmatic")],
+                    value="native", id="tool-strategy", allow_blank=False,
+                )
+                yield Static("Shell", id="shell-label")
+                yield Switch(
+                    value=True, id="allow-shell",
+                    tooltip="Enable shell and dev-server tools in the selected execution mode.",
+                )
+                yield Static("Network", id="network-label")
+                yield Switch(
+                    value=False, id="share-network",
+                    tooltip="Share host network with sandbox for package downloads and localhost preview.",
+                )
+            with Vertical(id="chat-scroll"):
+                yield RichLog(id="conversation", wrap=True, markup=False, highlight=False)
                 with Vertical(id="tool-calls-panel"):
-                    yield Static("TOOL CALLS · expand a call to inspect its payload", id="tool-call-heading")
+                    yield Static("TOOL CALLS", id="tool-call-heading")
                     with Vertical(id="tool-call-feed"):
                         yield Static("No tool calls yet.", id="tool-call-empty", classes="muted")
-                with Vertical(id="stream-panel"):
-                    with Horizontal(id="stream-header"):
-                        yield Static("·", id="stream-marker")
-                        yield Static("Ready for a task.", id="stream-status")
-                        yield Static("OUTPUT", id="stream-kind")
-                    yield Static("The agent's response will appear here.", id="live-output", markup=False)
-                with Collapsible(
-                    title="MODEL REASONING · expand to inspect",
-                    id="reasoning-panel",
-                    collapsed=True,
-                ):
-                    yield Static("No reasoning emitted for this turn.", id="reasoning-output", markup=False)
-                with Vertical(id="activity-panel"):
-                    with Horizontal(id="activity-heading"):
-                        yield Static("RECENT ACTIVITY", id="activity-title")
-                        yield Static("0 events · select a row for details", id="activity-count")
-                    with Horizontal(id="activity-content"):
-                        yield DataTable(id="activity-events", cursor_type="row", zebra_stripes=True)
-                        with Vertical(id="activity-detail-panel"):
-                            yield Static("EVENT DETAIL", id="activity-detail-title")
-                            yield RichLog(
-                                id="activity-detail", wrap=True, markup=False, highlight=False
-                            )
-                with Vertical(id="composer"):
-                    yield Static("TASK", id="prompt-mode-label")
-                    yield TextArea(
-                        "",
-                        id="prompt",
-                        show_line_numbers=False,
-                        soft_wrap=True,
-                    )
-                    with Horizontal(id="buttons"):
-                        yield Button(
-                            "Send  F2 / Ctrl+Enter", id="send", variant="primary"
-                        )
-                        yield Button("Clear history", id="clear")
-                        yield Button("Refresh runtime  F5", id="refresh")
-                        yield Button("Quit", id="quit", variant="error")
-            with Vertical(id="side-pane"):
-                yield Static("RUNTIME", classes="section-title")
-                with Vertical(id="runtime-panel"):
-                    yield Static(
-                        "Connecting to inference runtime…",
-                        id="runtime-details",
-                        markup=False,
-                    )
-                yield Static("MEMORY / RESOURCE USAGE", classes="section-title")
-                with Vertical(id="memory-panel"):
-                    yield Static(
-                        "Waiting for runtime memory metrics…",
-                        id="memory-details",
-                        markup=False,
-                    )
-                yield Static("MAIN AGENT", classes="section-title")
-                with Vertical(id="agent-panel"):
-                    yield Static("State: INITIALIZING", id="main-state")
-                    yield Static("History: 0 messages", id="history-state")
-                yield Static("TOKEN / CONTEXT CONTROL", classes="section-title")
-                with Vertical(id="token-panel"):
-                    yield Static(
-                        "No request inspected yet.", id="token-status", markup=False
-                    )
-                    yield Static(
-                        "Usage: waiting for server token metadata",
-                        id="usage-status",
-                        markup=False,
-                    )
-                yield Static("TEMPORARY SUBAGENT", classes="section-title")
-                with Vertical(id="subagent-panel"):
-                    yield Static("State: IDLE", id="subagent-state")
-                    yield Static("No delegated task.", id="subagent-task", markup=False)
-                    yield RichLog(id="subagent-preview", wrap=True, markup=False, highlight=False)
-                    yield Static("Usage: —", id="subagent-token", markup=False)
-                    with Collapsible(title="RUNTIME CONTEXT HANDOFF", id="subagent-context-panel", collapsed=True):
-                        yield Static("No context handoff has occurred.", id="subagent-context-details", markup=False)
-                yield Static("GENERATION SETTINGS", classes="section-title")
-                with Vertical(id="settings-panel"):
-                    yield Static("Execution mode", classes="setting-label")
-                    yield Select(
-                        [
-                            ("Build · interactive changes", "build"),
-                            ("Plan · read-only", "plan"),
-                            ("Work-only · unattended", "work"),
-                        ],
-                        value="build",
-                        id="execution-mode",
-                        classes="setting-input",
-                        allow_blank=False,
-                    )
-                    yield Static(
-                        "Build applies edits with the selected approval policy.",
-                        id="execution-mode-description",
-                        classes="setting-help",
-                    )
-                    yield Static("Approval policy", classes="setting-label")
-                    yield Select(
-                        [
-                            ("Manual · ask before each write / command", "manual"),
-                            ("Subagent review · inspect proposed changes", "review"),
-                            ("No approval · skip write prompts", "none"),
-                        ],
-                        value="manual",
-                        id="approval-mode",
-                        classes="setting-input",
-                        allow_blank=False,
-                    )
-                    yield Static(
-                        "Manual approval is the default.",
-                        id="approval-description",
-                        classes="setting-help",
-                    )
-                    yield Static("Max output tokens", classes="setting-label")
-                    yield Input(value="1024", id="max-output", classes="setting-input")
-                    yield Static("Main context limit (tokens)", classes="setting-label")
+            with Vertical(id="stream-panel"):
+                with Horizontal(id="stream-header"):
+                    yield Static("·", id="stream-marker")
+                    yield Static("Ready.", id="stream-status")
+                    yield Static("OUTPUT", id="stream-kind")
+                yield Static("", id="live-output", markup=False)
+            # Technical panels remain mounted for diagnostics and compatibility,
+            # but stay out of the default coding transcript.
+            with Collapsible(title="Model reasoning", id="reasoning-panel", collapsed=True):
+                yield Static("No reasoning emitted for this turn.", id="reasoning-output", markup=False)
+            with Vertical(id="activity-panel"):
+                with Horizontal(id="activity-heading"):
+                    yield Static("Recent activity", id="activity-title")
+                    yield Static("0 events", id="activity-count")
+                with Horizontal(id="activity-content"):
+                    yield DataTable(id="activity-events", cursor_type="row", zebra_stripes=True)
+                    with Vertical(id="activity-detail-panel"):
+                        yield Static("Event detail", id="activity-detail-title")
+                        yield RichLog(id="activity-detail", wrap=True, markup=False, highlight=False)
+            with Vertical(id="composer"):
+                with Horizontal(id="attachment-row"):
                     yield Input(
-                        value=str(self._requested_context_limit),
-                        id="context-limit",
-                        classes="setting-input",
+                        placeholder="Attach workspace file · code, image, video, audio or document",
+                        id="attachment-path",
                     )
-                    yield Static(
-                        "Subagent context limit (tokens)", classes="setting-label"
-                    )
-                    yield Input(
-                        value=str(
-                            min(DEFAULT_SUBAGENT_CONTEXT, self._requested_context_limit)
-                        ),
-                        id="subagent-context-limit",
-                        classes="setting-input",
-                    )
-                    yield Static("Temperature", classes="setting-label")
-                    yield Input(value="0.2", id="temperature", classes="setting-input")
-                    yield Static("Context overflow policy", classes="setting-label")
-                    yield Select(
-                        [("Truncate excess context", "truncate"), ("Reject if context does not fit", "reject")],
-                        value="truncate",
-                        id="overflow-policy",
-                        classes="setting-input",
-                        allow_blank=False,
-                    )
-                    yield Static("EXECUTION SAFEGUARDS", classes="setting-subtitle")
-                    yield Static("Reasoning effort", classes="setting-label")
-                    yield Select(
-                        [
-                            ("Auto · follow model template", "auto"),
-                            ("None · no reasoning", "none"),
-                            ("Low", "low"),
-                            ("Medium", "medium"),
-                            ("High", "high"),
-                        ],
-                        value="medium",
-                        id="reasoning-effort",
-                        classes="setting-input",
-                        allow_blank=False,
-                    )
-                    yield Static(
-                        "Effort is a request-level hint; the model template determines how it is applied.",
-                        id="reasoning-description",
-                        classes="setting-help",
-                    )
-                    yield Static("Tool-call output budget (tokens)", classes="setting-label")
-                    yield Input(value="4096", id="max-tool-call", classes="setting-input")
-                    with Horizontal(id="shell-row", classes="setting-toggle"):
-                        yield Static("Shell commands", classes="setting-toggle-label")
-                        yield Static("OFF", id="shell-state", classes="setting-toggle-state")
-                        yield Switch(
-                            value=False,
-                            id="allow-shell",
-                            tooltip="Enable shell tools. Work-only uses a network-isolated OS sandbox; Build-mode manual commands run with your OS permissions.",
-                        )
-                    yield Static(
-                        "Shell is opt-in. Work-only uses a Linux OS sandbox with networking disabled. Build-mode manual commands are not sandboxed.",
-                        classes="setting-help",
-                    )
+                    yield Button("Attach", id="attach-file")
+                yield TextArea("", id="prompt", show_line_numbers=False, soft_wrap=True)
+                with Horizontal(id="buttons"):
+                    yield Button("Send  Enter", id="send", variant="primary")
+                    yield Button("New session", id="clear")
+                    yield Button("Refresh runtime", id="refresh")
+                    yield Button("Quit", id="quit", variant="error")
+        # Hidden advanced settings are retained to keep token, context and
+        # model controls available to power users without cluttering the chat.
+        with Vertical(id="side-pane"):
+            with Vertical(id="runtime-panel"):
+                yield Static("Connecting to inference runtime…", id="runtime-details", markup=False)
+            with Vertical(id="memory-panel"):
+                yield Static("Waiting for runtime memory metrics…", id="memory-details", markup=False)
+            with Vertical(id="agent-panel"):
+                yield Static("State: INITIALIZING", id="main-state")
+                yield Static("History: 0 messages", id="history-state")
+            with Vertical(id="token-panel"):
+                yield Static("No request inspected yet.", id="token-status", markup=False)
+                yield Static("Usage: waiting for server token metadata", id="usage-status", markup=False)
+            with Vertical(id="subagent-panel"):
+                yield Static("State: IDLE", id="subagent-state")
+                yield Static("No delegated task.", id="subagent-task", markup=False)
+                yield RichLog(id="subagent-preview", wrap=True, markup=False, highlight=False)
+                yield Static("Usage: —", id="subagent-token", markup=False)
+                with Collapsible(title="Runtime context handoff", id="subagent-context-panel", collapsed=True):
+                    yield Static("No context handoff has occurred.", id="subagent-context-details", markup=False)
+            with Vertical(id="settings-panel"):
+                yield Select([("Manual", "manual"), ("Subagent review", "review"), ("Auto", "none")],
+                             value="none", id="approval-mode", allow_blank=False)
+                yield Static("Auto edits use workspace and secret guards; ask mode prompts.", id="approval-description")
+                yield Static("Auto mode", id="execution-mode-description")
+                yield Static("TASK", id="prompt-mode-label")
+                yield Input(value="2048", id="max-output")
+                yield Input(value=str(self._requested_context_limit), id="context-limit")
+                yield Input(value=str(min(DEFAULT_SUBAGENT_CONTEXT, self._requested_context_limit)),
+                            id="subagent-context-limit")
+                yield Input(value="0.2", id="temperature")
+                yield Select([("Truncate", "truncate"), ("Reject", "reject")],
+                             value="truncate", id="overflow-policy", allow_blank=False)
+                yield Select([("Auto", "auto"), ("None", "none"), ("Low", "low"),
+                              ("Medium", "medium"), ("High", "high")],
+                             value="medium", id="reasoning-effort", allow_blank=False)
+                yield Static("Effort is a request-level hint.", id="reasoning-description")
+                yield Input(value="8192", id="max-tool-call")
+                yield Switch(value=True, id="shell-row")
+                yield Static("ON", id="shell-state")
         yield Footer()
 
     def on_mount(self) -> None:

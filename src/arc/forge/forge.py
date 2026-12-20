@@ -1,12 +1,13 @@
 from __future__ import annotations
 
 import logging
+import re
 import shutil
 import subprocess
 import tempfile
 import tomllib
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 import yaml
 import tomli_w
@@ -17,11 +18,8 @@ from arc.forge.runtime import (
     RuntimeBootstrap,
     VirtualEnvManager,
 )
-from arc.forge.types import (
-    OFFICIAL_COMPONENT_REGISTRY,
-    ResolvedSource,
-    ServiceSpec,
-)
+from arc.forge.registry import RegistryError, ServiceRegistryClient
+from arc.forge.types import ResolvedSource, ServiceSpec
 from arc.foundation.constants import (
     SERVICE_CONFIG,
     SERVICE_LOCK,
@@ -52,6 +50,10 @@ class InstallationError(ForgeError):
     pass
 
 
+class DependencyInstallationDeclinedError(ForgeError):
+    pass
+
+
 class Forge:
     def __init__(
         self,
@@ -67,6 +69,7 @@ class Forge:
 
         self.bootstrap: RuntimeBootstrap = RuntimeBootstrap(runtime)
         self.system_dependencies = SystemDependencyChecker(runtime.python)
+        self.registry = ServiceRegistryClient()
 
     def list(self) -> list[ServiceSpec]:
         data = self.lock.load()
@@ -113,9 +116,14 @@ class Forge:
         the shared Python environment.
         """
         installed = {spec.id: spec for spec in self.list()}
+        try:
+            services = self.registry.load().services
+        except RegistryError as exc:
+            raise ForgeError(str(exc)) from exc
+
         return [
-            (service_id, repository, installed.get(service_id))
-            for service_id, repository in sorted(OFFICIAL_COMPONENT_REGISTRY.items())
+            (service_id, entry.repository, installed.get(service_id))
+            for service_id, entry in sorted(services.items())
         ]
 
     @classmethod
@@ -149,18 +157,38 @@ class Forge:
         return ResolvedSource(kind="registry", location=value)
 
     @staticmethod
-    def _checkout_git(url: str) -> Path:
+    def _checkout_git(url: str, *, ref: str | None = None) -> tuple[Path, str]:
         if shutil.which("git") is None:
             raise ForgeError("Git is required to install Git sources but was not found.")
 
         temporary = Path(tempfile.mkdtemp(prefix="arc-forge-"))
+        command = ["git", "clone", "--depth", "1"]
+        if ref:
+            command.extend(["--branch", ref])
+        command.extend(["--", url, str(temporary)])
+
         try:
             subprocess.run(
-                ["git", "clone", "--", url, str(temporary)],
+                command,
                 check=True,
                 text=True,
                 capture_output=True,
+                timeout=300,
             )
+            result = subprocess.run(
+                ["git", "-C", str(temporary), "rev-parse", "HEAD"],
+                check=True,
+                text=True,
+                capture_output=True,
+                timeout=10,
+            )
+            commit = result.stdout.strip()
+            if len(commit) != 40 or any(char not in "0123456789abcdef" for char in commit.lower()):
+                raise ForgeError(f"Git returned an invalid commit for repository: {url}")
+            return temporary, commit
+        except subprocess.TimeoutExpired as exc:
+            shutil.rmtree(temporary, ignore_errors=True)
+            raise ForgeError(f"Timed out resolving Git repository: {url}") from exc
         except subprocess.CalledProcessError as exc:
             shutil.rmtree(temporary, ignore_errors=True)
             details = (exc.stderr or exc.stdout or "").strip()
@@ -172,8 +200,6 @@ class Forge:
             shutil.rmtree(temporary, ignore_errors=True)
             raise
 
-        return temporary
-
     def _resolve_project(self, source: ResolvedSource) -> ResolvedSource:
         if source.kind == "local":
             if source.path is None:
@@ -181,18 +207,23 @@ class Forge:
             return source
 
         if source.kind == "registry":
-            url = OFFICIAL_COMPONENT_REGISTRY.get(source.location)
-            if url is None:
-                available = ", ".join(sorted(OFFICIAL_COMPONENT_REGISTRY))
-                raise ForgeError(
-                    f"Unknown official ARC component '{source.location}'. "
-                    f"Available names: {available}. You can also pass a Git URL or local path."
-                )
-            source = source.model_copy(update={"kind": "git", "location": url})
+            try:
+                entry = self.registry.get(source.location)
+            except RegistryError as exc:
+                raise ServiceNotFoundError(str(exc)) from exc
+            source = source.model_copy(
+                update={
+                    "kind": "git",
+                    "location": entry.repository,
+                    "ref": entry.ref,
+                    "registry_id": source.location,
+                    "registry_metadata": entry.metadata,
+                }
+            )
 
         if source.kind == "git":
-            source.path = self._checkout_git(source.location)
-            return source
+            path, commit = self._checkout_git(source.location, ref=source.ref)
+            return source.model_copy(update={"path": path, "commit": commit})
 
         raise ForgeError(f"Unsupported source type: {source.kind}")
 
@@ -248,6 +279,8 @@ class Forge:
 
             spec = self._read_service_spec(resolved.path)
             self._validate_spec(spec)
+            if resolved.registry_id is not None:
+                self._validate_registry_metadata(resolved.registry_id, spec, resolved)
             return resolved, spec
         except Exception:
             # A metadata or validation error must not leave a temporary clone behind.
@@ -257,16 +290,63 @@ class Forge:
 
     @staticmethod
     def _validate_spec(spec: ServiceSpec) -> None:
-        if not spec.id.strip():
-            raise ForgeError("Service ID cannot be empty.")
+        if not re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,79}", spec.id):
+            raise ForgeError(f"Invalid service ID: {spec.id!r}")
         if spec.id in spec.depends:
             raise ForgeError(f"Service '{spec.id}' cannot depend on itself.")
-        if len(set(spec.depends)) != len(spec.depends):
-            raise ForgeError(f"Service '{spec.id}' contains duplicate dependencies.")
         if spec.restart not in {"always", "on-failure", "never"}:
             raise ForgeError(f"Invalid restart policy for '{spec.id}': {spec.restart}")
         if spec.health not in {"ignore", "restart", "stop"}:
             raise ForgeError(f"Invalid health policy for '{spec.id}': {spec.health}")
+
+        if len(set(spec.depends)) != len(spec.depends):
+            raise ForgeError(f"Service '{spec.id}' contains duplicate dependencies.")
+        for dependency in spec.depends:
+            if not isinstance(dependency, str) or not dependency.strip():
+                raise ForgeError(f"Service '{spec.id}' contains an empty dependency ID.")
+            if dependency != dependency.strip():
+                raise ForgeError(
+                    f"Service '{spec.id}' contains an invalid dependency ID: {dependency!r}"
+                )
+
+    @staticmethod
+    def _validate_registry_metadata(
+        registry_id: str,
+        spec: ServiceSpec,
+        source: ResolvedSource,
+    ) -> None:
+        if spec.id != registry_id:
+            raise InvalidServiceError(
+                f"Registry entry '{registry_id}' points to a repository declaring "
+                f"service ID '{spec.id}'. Refusing to install a mismatched service."
+            )
+
+        metadata = source.registry_metadata
+        if metadata is None:
+            raise InvalidServiceError(f"Registry metadata is missing for '{registry_id}'.")
+
+        declared = {
+            "module": spec.module,
+            "name": spec.name,
+            "description": spec.description,
+            "restart": spec.restart,
+            "health": spec.health,
+            "depends": spec.depends,
+            "system_dependencies": [
+                item.model_dump() for item in spec.system_dependencies
+            ],
+        }
+        registered = metadata.model_dump()
+        if declared != registered:
+            differing = sorted(
+                key for key in set(declared) | set(registered)
+                if declared.get(key) != registered.get(key)
+            )
+            raise InvalidServiceError(
+                f"Registry metadata for '{registry_id}' does not match the repository's "
+                f"[tool.arc.service] declaration (fields: {', '.join(differing)}). "
+                "Update the registry or the service repository so they agree."
+            )
 
     @staticmethod
     def _source_from_lock(record: dict[str, Any]) -> ResolvedSource:
@@ -290,6 +370,20 @@ class Forge:
         if not isinstance(location, str) or not location:
             raise ForgeError(
                 f"Invalid source location in lock entry '{record.get('name', '<unknown>')}'."
+            )
+
+        if source_type == "git":
+            registry_id = source.get("registry_id")
+            if isinstance(registry_id, str) and registry_id:
+                return ResolvedSource(kind="registry", location=registry_id)
+
+            ref = source.get("ref") if isinstance(source.get("ref"), str) else None
+            commit = source.get("commit") if isinstance(source.get("commit"), str) else None
+            return ResolvedSource(
+                kind="git",
+                location=location,
+                ref=ref,
+                commit=commit,
             )
 
         return Forge._resolve_source(location)
@@ -399,6 +493,12 @@ class Forge:
                 "type": "git",
                 "url": source.location,
             }
+            if source.registry_id:
+                source_data["registry_id"] = source.registry_id
+            if source.ref:
+                source_data["ref"] = source.ref
+            if source.commit:
+                source_data["commit"] = source.commit
         else:
             raise ForgeError(f"Cannot lock unresolved source type: {source.kind}")
 
@@ -561,47 +661,305 @@ class Forge:
 
         return manifest_path
 
-    def install(self, source: str | Path) -> ServiceSpec:
-        self.bootstrap.ensure(self._autofix)
-        resolved_source = self._resolve_source(source)
-        resolved_source, spec = self._resolve_spec(resolved_source)
-        aggregate_dir = Path(tempfile.mkdtemp(prefix="arc-forge-install-set-"))
+    def _resolve_dependency_plan(
+        self,
+        root_source: ResolvedSource,
+        root_spec: ServiceSpec,
+    ) -> tuple[
+        list[tuple[ResolvedSource, ServiceSpec]],
+        list[ServiceSpec],
+        list[ResolvedSource],
+    ]:
+        """Resolve the full dependency graph in dependency-first order.
+
+        Already-installed services are traversed using their lock-file metadata
+        but are not cloned or reinstalled. Missing services are resolved by ID
+        through the official registry and validated against their repository's
+        [tool.arc.service] declaration before they enter the plan.
+        """
+        installed = {spec.id: spec for spec in self.list()}
+        if root_spec.id in installed:
+            raise ServiceAlreadyInstalledError(
+                f"Service '{root_spec.id}' is already installed. Use 'arc update' to update it."
+            )
+
+        resolved_sources: list[ResolvedSource] = []
+        install_projects: list[tuple[ResolvedSource, ServiceSpec]] = []
+        graph_specs: list[ServiceSpec] = []
+        visited: set[str] = set()
+        visiting: list[str] = []
+        loaded: dict[str, tuple[ResolvedSource | None, ServiceSpec]] = {
+            root_spec.id: (root_source, root_spec)
+        }
+
+        def resolve_service(service_id: str) -> tuple[ResolvedSource | None, ServiceSpec]:
+            cached = loaded.get(service_id)
+            if cached is not None:
+                return cached
+
+            installed_spec = installed.get(service_id)
+            if installed_spec is not None:
+                actual_version = self.runtime.installed_version(installed_spec.package)
+                if actual_version != installed_spec.version:
+                    raise ForgeError(
+                        f"Service '{service_id}' is recorded as version "
+                        f"'{installed_spec.version}' but the ARC runtime contains "
+                        f"'{actual_version or 'no package'}'. Run 'arc update' to repair it."
+                    )
+                loaded[service_id] = (None, installed_spec)
+                return None, installed_spec
+
+            dependency_source = self._resolve_source(service_id)
+            if dependency_source.kind != "registry":
+                raise ForgeError(
+                    f"Dependency '{service_id}' must resolve through the official ARC registry."
+                )
+            resolved, dependency_spec = self._resolve_spec(dependency_source)
+            resolved_sources.append(resolved)
+
+            if dependency_spec.id != service_id:
+                raise InvalidServiceError(
+                    f"Dependency ID mismatch: requested '{service_id}', "
+                    f"repository declares '{dependency_spec.id}'."
+                )
+
+            loaded[service_id] = (resolved, dependency_spec)
+            return resolved, dependency_spec
+
+        def visit(service_id: str) -> None:
+            if service_id in visited:
+                return
+            if service_id in visiting:
+                cycle_start = visiting.index(service_id)
+                cycle = visiting[cycle_start:] + [service_id]
+                raise ForgeError(
+                    "ARC service dependency cycle detected: " + " -> ".join(cycle)
+                )
+
+            resolved, spec = resolve_service(service_id)
+            self._validate_spec(spec)
+            visiting.append(service_id)
+            for dependency_id in spec.depends:
+                visit(dependency_id)
+            visiting.pop()
+            visited.add(service_id)
+
+            graph_specs.append(spec)
+            if resolved is not None:
+                install_projects.append((resolved, spec))
 
         try:
-            if resolved_source.path is None:
-                raise ForgeError("Resolved service has no project directory.")
+            visit(root_spec.id)
 
-            # Resolve the service and its dependencies using its own uv source and
-            # index configuration, while pinning service-runner to this Core API.
+            planned_packages: dict[str, str] = {}
+            installed_packages = {
+                spec.package: spec.id for spec in installed.values()
+            }
+            for _, spec in install_projects:
+                previous_id = (
+                    planned_packages.get(spec.package)
+                    or installed_packages.get(spec.package)
+                )
+                if previous_id is not None and previous_id != spec.id:
+                    raise InvalidServiceError(
+                        f"Package '{spec.package}' is declared by multiple ARC services "
+                        f"('{previous_id}' and '{spec.id}')."
+                    )
+                planned_packages[spec.package] = spec.id
+
+            return install_projects, graph_specs, resolved_sources
+        except BaseException:
+            for resolved in resolved_sources:
+                if resolved.kind == "git" and resolved.path is not None:
+                    shutil.rmtree(resolved.path, ignore_errors=True)
+            raise
+
+    def install(
+        self,
+        source: str | Path,
+        *,
+        confirm_dependencies: Callable[[list[ServiceSpec]], bool] | None = None,
+    ) -> ServiceSpec:
+        """Install a service and all missing ARC service dependencies.
+
+        The caller supplies the confirmation callback so interactive prompting
+        remains in the CLI layer. Non-interactive callers must explicitly
+        approve dependency installation when the graph contains missing nodes.
+        """
+        self.bootstrap.ensure(self._autofix)
+        resolved_source = self._resolve_source(source)
+        resolved_source, root_spec = self._resolve_spec(resolved_source)
+        aggregate_dir = Path(tempfile.mkdtemp(prefix="arc-forge-install-set-"))
+        resolved_sources: list[ResolvedSource] = [resolved_source]
+
+        try:
+            install_projects, graph_specs, dependency_sources = self._resolve_dependency_plan(
+                resolved_source,
+                root_spec,
+            )
+            resolved_sources.extend(dependency_sources)
+
+            root_id = root_spec.id
+            planned_ids = {spec.id for _, spec in install_projects}
+            missing_dependencies = [
+                spec for spec in graph_specs
+                if spec.id != root_id and spec.id in planned_ids
+            ]
+            if missing_dependencies:
+                if confirm_dependencies is None:
+                    dependency_ids = ", ".join(spec.id for spec in missing_dependencies)
+                    raise ForgeError(
+                        "Missing ARC service dependencies must be approved before installation: "
+                        f"{dependency_ids}. Supply confirm_dependencies to approve them."
+                    )
+                if not confirm_dependencies(missing_dependencies):
+                    raise DependencyInstallationDeclinedError(
+                        "Installation cancelled because required ARC service dependencies "
+                        "were declined."
+                    )
+
+            if not install_projects:
+                raise InstallationError("The resolved installation plan is empty.")
+
+            # Detect stale config/lock entries before changing the shared runtime.
+            new_specs = [spec for _, spec in install_projects]
+            lock_data = self.lock.load()
+            package_records = lock_data.get("package", [])
+            if not isinstance(package_records, list):
+                raise ForgeError("The ARC lock file contains an invalid package list.")
+            existing_names = {
+                record.get("name")
+                for record in package_records
+                if isinstance(record, dict)
+            }
+            for spec in new_specs:
+                if spec.package in existing_names:
+                    raise InvalidServiceError(
+                        f"Package '{spec.package}' already exists in the ARC lock file."
+                    )
+
+            configured_services = self._load_services_config()["services"]
+            for spec in new_specs:
+                if spec.id in configured_services and not self._autofix:
+                    raise ServiceAlreadyInstalledError(
+                        f"Service '{spec.id}' is already present in services.arc.yaml. "
+                        "Use --autofix to replace the stale configuration entry."
+                    )
+
+            # All new services are solved together, so uv sees their complete
+            # dependency set and every project's tool.uv.sources/index settings.
             self._build_update_project(
-                [(resolved_source, spec)],
+                install_projects,
                 aggregate_dir,
                 self.bootstrap.runner_requirement(),
             )
             self.runtime.sync_project(aggregate_dir)
 
-            report = self.system_dependencies.check(
-                package=spec.package,
-                module=spec.module,
-                declared=spec.system_dependencies,
-            )
-            if report.has_findings:
-                logger.warning(
-                    "%s",
-                    report.format(service_name=spec.id, stage="install", color="yellow"),
-                )
+            for _, spec in install_projects:
+                installed_version = self.runtime.installed_version(spec.package)
+                if installed_version != spec.version:
+                    raise InstallationError(
+                        f"Installed package '{spec.package}' reports version "
+                        f"'{installed_version or 'not installed'}', expected '{spec.version}'."
+                    )
 
-            self._register_service(spec)
-            self.lock.upsert(self._lock_record(spec, resolved_source))
+            # Check declared dependencies and ELF DT_NEEDED entries for every
+            # service in the resolved tree, including services already present.
+            for spec in graph_specs:
+                report = self.system_dependencies.check(
+                    package=spec.package,
+                    module=spec.module,
+                    declared=spec.system_dependencies,
+                )
+                if report.has_findings:
+                    logger.warning(
+                        "%s",
+                        report.format(
+                            service_name=spec.id,
+                            stage="install",
+                            color="yellow",
+                        ),
+                    )
+
+            self._sync_services_config(new_specs)
+
+            records_to_add = [
+                self._lock_record(spec, resolved)
+                for resolved, spec in install_projects
+            ]
+            self.lock.replace_packages([*package_records, *records_to_add])
+
+            return root_spec
 
         finally:
             shutil.rmtree(aggregate_dir, ignore_errors=True)
-            if resolved_source.kind == "git" and resolved_source.path is not None:
-                shutil.rmtree(resolved_source.path, ignore_errors=True)
+            for resolved in resolved_sources:
+                if resolved.kind == "git" and resolved.path is not None:
+                    shutil.rmtree(resolved.path, ignore_errors=True)
 
-        return spec
+    @staticmethod
+    def _validate_dependency_graph(specs: list[ServiceSpec]) -> None:
+        """Validate service IDs, dependency references, and cycles for a full graph."""
+        by_id: dict[str, ServiceSpec] = {}
+        package_owners: dict[str, str] = {}
+        for spec in specs:
+            existing = by_id.get(spec.id)
+            if existing is not None and existing.package != spec.package:
+                raise InvalidServiceError(
+                    f"ARC service ID '{spec.id}' is declared by multiple packages."
+                )
+            by_id[spec.id] = spec
 
-    def update(self) -> list[tuple[str, str, str]]:
+            owner = package_owners.get(spec.package)
+            if owner is not None and owner != spec.id:
+                raise InvalidServiceError(
+                    f"Package '{spec.package}' is declared by services '{owner}' and '{spec.id}'."
+                )
+            package_owners[spec.package] = spec.id
+
+        missing_edges = [
+            (spec.id, dependency_id)
+            for spec in specs
+            for dependency_id in spec.depends
+            if dependency_id not in by_id
+        ]
+        if missing_edges:
+            missing = ", ".join(
+                f"'{service_id}' -> '{dependency_id}'"
+                for service_id, dependency_id in missing_edges
+            )
+            raise ForgeError(
+                "The ARC service dependency graph contains unresolved IDs: "
+                f"{missing}. Install the missing services before starting ARC."
+            )
+
+        visited: set[str] = set()
+        visiting: list[str] = []
+
+        def visit(service_id: str) -> None:
+            if service_id in visited:
+                return
+            if service_id in visiting:
+                cycle_start = visiting.index(service_id)
+                cycle = visiting[cycle_start:] + [service_id]
+                raise ForgeError(
+                    "ARC service dependency cycle detected: " + " -> ".join(cycle)
+                )
+
+            visiting.append(service_id)
+            for dependency_id in by_id[service_id].depends:
+                visit(dependency_id)
+            visiting.pop()
+            visited.add(service_id)
+
+        for service_id in by_id:
+            visit(service_id)
+
+    def update(
+        self,
+        *,
+        confirm_dependencies: Callable[[list[ServiceSpec]], bool] | None = None,
+    ) -> list[tuple[str, str, str]]:
         """Update every locked ARC service as one dependency-resolution operation.
 
         Each source is inspected first so the new service metadata and package
@@ -666,6 +1024,61 @@ class Forge:
                 updated_by_name[package_name] = self._lock_record(spec, resolved)
                 summary.append((spec.id, str(record.get("version", "unknown")), spec.version))
 
+            # A release may introduce new ARC-level dependencies. Resolve those
+            # IDs from the registry before changing the runtime, just as install
+            # does, then add all newly required services to this one uv operation.
+            known_ids = {spec.id for spec in specs}
+            required_ids = sorted({
+                dependency_id
+                for spec in specs
+                for dependency_id in spec.depends
+                if dependency_id not in known_ids
+            })
+            additional_projects: list[tuple[ResolvedSource, ServiceSpec]] = []
+            additional_specs: list[ServiceSpec] = []
+            planned_ids = set(known_ids)
+
+            for dependency_id in required_ids:
+                if dependency_id in planned_ids:
+                    continue
+
+                dependency_source = self._resolve_source(dependency_id)
+                resolved_dependency, dependency_spec = self._resolve_spec(dependency_source)
+                resolved_sources.append(resolved_dependency)
+
+                dependency_projects, _dependency_graph, transitive_sources = (
+                    self._resolve_dependency_plan(
+                        resolved_dependency,
+                        dependency_spec,
+                    )
+                )
+                resolved_sources.extend(transitive_sources)
+
+                for resolved, new_spec in dependency_projects:
+                    if new_spec.id in planned_ids:
+                        continue
+                    additional_projects.append((resolved, new_spec))
+                    additional_specs.append(new_spec)
+                    planned_ids.add(new_spec.id)
+                    updated_by_name[new_spec.package] = self._lock_record(new_spec, resolved)
+                    summary.append((new_spec.id, "not installed", new_spec.version))
+
+            if additional_specs:
+                if confirm_dependencies is None:
+                    dependency_ids = ", ".join(spec.id for spec in additional_specs)
+                    raise ForgeError(
+                        "The update requires new ARC service dependencies that need approval: "
+                        f"{dependency_ids}. Supply confirm_dependencies to approve them."
+                    )
+                if not confirm_dependencies(additional_specs):
+                    raise DependencyInstallationDeclinedError(
+                        "Update cancelled because new ARC service dependencies were declined."
+                    )
+                projects.extend(additional_projects)
+                specs.extend(additional_specs)
+
+            self._validate_dependency_graph(specs)
+
             # Keep the service runner aligned with the API version bundled with
             # the currently installed ARC Core while the service graph is solved.
             self._build_update_project(
@@ -680,7 +1093,8 @@ class Forge:
             if installed_runner_version != runner_version:
                 raise ForgeError(
                     "The ARC service-runner version does not match this Core release: "
-                    f"expected '{runner_version}', got '{installed_runner_version or 'not installed'}'."
+                    f"expected '{runner_version}', "
+                    f"got '{installed_runner_version or 'not installed'}'."
                 )
 
             for spec in specs:
@@ -699,7 +1113,7 @@ class Forge:
                 if report.has_findings:
                     logger.warning(
                         "%s",
-                        report.format(service_name=spec.id, stage="update", color="yellow"),
+                        report.format(service_name=spec.id, stage="install", color="yellow"),
                     )
 
             # Persist service metadata and lock state only after uv succeeds and
@@ -709,6 +1123,9 @@ class Forge:
                 updated_by_name.get(record.get("name"), record)
                 for record in package_records
             ]
+            new_records.extend(
+                updated_by_name[spec.package] for spec in additional_specs
+            )
             self.lock.replace_packages(new_records)
 
             return summary

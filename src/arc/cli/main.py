@@ -6,12 +6,14 @@ from importlib.metadata import version as package_version
 
 import cyclopts
 from rich.console import Console
-from rich.prompt import Prompt
+from rich.prompt import Confirm, Prompt
 from rich.table import Table
 
 from arc.boot.boot import main as boot
 from arc.cli.status import request_status
+from arc.forge.types import ServiceSpec
 from arc.forge.forge import (
+    DependencyInstallationDeclinedError,
     Forge,
     ForgeError,
     ServiceAlreadyInstalledError,
@@ -76,6 +78,32 @@ async def start(
         raise SystemExit(1) from None
 
 
+def _confirm_dependency_installation(services: list[ServiceSpec]) -> bool:
+    """Ask before Forge installs missing transitive ARC services."""
+    table = Table(title="Missing ARC Service Dependencies", header_style="bold")
+    table.add_column("Service", no_wrap=True)
+    table.add_column("Name")
+    table.add_column("Version", no_wrap=True)
+    table.add_column("Depends on")
+
+    for spec in services:
+        table.add_row(
+            spec.id,
+            spec.name,
+            spec.version,
+            ", ".join(spec.depends) or "—",
+        )
+
+    console.print(table)
+    if not sys.stdin.isatty():
+        console.print(
+            "[yellow]Cannot ask for dependency confirmation without an interactive terminal. "
+            "Run the install command from a terminal to approve the dependency tree.[/yellow]"
+        )
+        return False
+    return Confirm.ask("Install these ARC service dependencies automatically?", default=False)
+
+
 @app.command
 def install(
     source: str,
@@ -100,11 +128,17 @@ def install(
             autofix=autofix,
         )
 
-        spec = forge.install(source)
+        spec = forge.install(
+            source,
+            confirm_dependencies=_confirm_dependency_installation,
+        )
 
     except KeyboardInterrupt:
         console.print("[yellow]Installation interrupted by user.[/yellow]")
         raise SystemExit(130) from None
+    except DependencyInstallationDeclinedError as exc:
+        console.print(f"[yellow]{exc}[/yellow]")
+        return
     except Exception as exc:
         _handle_cli_error(
             exc,
@@ -136,10 +170,15 @@ def update(
 
     try:
         forge = Forge.from_env(autofix=autofix)
-        updates = forge.update()
+        updates = forge.update(
+            confirm_dependencies=_confirm_dependency_installation,
+        )
     except KeyboardInterrupt:
         console.print("[yellow]Update interrupted by user.[/yellow]")
         raise SystemExit(130) from None
+    except DependencyInstallationDeclinedError as exc:
+        console.print(f"[yellow]{exc}[/yellow]")
+        return
     except Exception as exc:
         _handle_cli_error(exc, debug=debug)
         raise SystemExit(1) from None
@@ -304,10 +343,16 @@ def _list_native_services(forge: Forge, *, debug: bool) -> None:
         console.print()
         console.print(f"[bold]Installing {service_id}[/bold]")
         try:
-            spec = forge.install(service_id)
+            spec = forge.install(
+                service_id,
+                confirm_dependencies=_confirm_dependency_installation,
+            )
         except KeyboardInterrupt:
             console.print("[yellow]Installation interrupted by user.[/yellow]")
             raise SystemExit(130) from None
+        except DependencyInstallationDeclinedError as exc:
+            console.print(f"[yellow]{exc}[/yellow]")
+            return
         except Exception as exc:
             _handle_cli_error(exc, debug=debug)
             console.print(f"[red]Could not install {service_id}.[/red]")

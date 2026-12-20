@@ -23,12 +23,13 @@ import json
 import os
 import shutil
 import signal
+import shlex
 import subprocess
 import time
 import uuid
 from concurrent.futures import Future
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 from typing import Any
 
 from textual import work
@@ -216,6 +217,88 @@ class SessionChoiceScreen(ModalScreen[str]):
         self.dismiss("new")
 
 
+class AttachmentScreen(ModalScreen[str | None]):
+    """Small path-first attachment picker; terminal file drops paste their paths."""
+
+    BINDINGS = [("escape", "cancel", "Cancel")]
+    CSS = """
+    AttachmentScreen { align: center middle; background: $background 80%; }
+    #attachment-box { width: 82; max-width: 94%; height: auto;
+                      padding: 1 2; border: thick $accent; background: $surface; }
+    #attachment-title { text-style: bold; color: $text; margin-bottom: 1; }
+    #attachment-help { color: $text-muted; height: auto; margin-bottom: 1; }
+    #attachment-actions { height: 3; align-horizontal: right; margin-top: 1; }
+    #attachment-actions Button { margin-left: 1; }
+    """
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="attachment-box"):
+            yield Static("Add an attachment", id="attachment-title")
+            yield Static(
+                "Drop a file from your desktop into this path field, paste a path, or use Browse.",
+                id="attachment-help",
+                markup=False,
+            )
+            yield Input(
+                placeholder="/path/to/file  (relative paths use the current workspace)",
+                id="attachment-path",
+            )
+            with Horizontal(id="attachment-actions"):
+                yield Button("Browse…", id="attachment-browse")
+                yield Button("Cancel", id="attachment-cancel")
+                yield Button("Attach", id="attachment-confirm", variant="primary")
+
+    def on_mount(self) -> None:
+        self.query_one("#attachment-path", Input).focus()
+
+    def on_input_submitted(self, event: Input.Submitted) -> None:
+        if event.input.id == "attachment-path":
+            value = event.value.strip()
+            self.dismiss(value or None)
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        if event.button.id == "attachment-confirm":
+            value = self.query_one("#attachment-path", Input).value.strip()
+            self.dismiss(value or None)
+        elif event.button.id == "attachment-cancel":
+            self.dismiss(None)
+        elif event.button.id == "attachment-browse":
+            self._browse_file()
+
+    def _browse_file(self) -> None:
+        candidates = [
+            ("zenity", ["zenity", "--file-selection", "--title=Add attachment"]),
+            ("kdialog", ["kdialog", "--getopenfilename", str(Path.home()), "All files (*)"]),
+        ]
+        for executable, command in candidates:
+            if shutil.which(executable) is None:
+                continue
+            try:
+                result = subprocess.run(
+                    command,
+                    capture_output=True,
+                    text=True,
+                    timeout=120,
+                    check=False,
+                )
+            except (OSError, subprocess.TimeoutExpired) as exc:
+                self.query_one("#attachment-help", Static).update(
+                    f"File chooser failed: {exc}. Paste or drop a path into the field."
+                )
+                return
+            if result.returncode == 0 and result.stdout.strip():
+                self.query_one("#attachment-path", Input).value = result.stdout.strip()
+                return
+            if result.returncode == 1:
+                return
+        self.query_one("#attachment-help", Static).update(
+            "No zenity or kdialog file chooser was found. Drop a file into the field or paste its path."
+        )
+
+    def action_cancel(self) -> None:
+        self.dismiss(None)
+
+
 class CodingAgentApp(App[None]):
     TITLE = "ARC Code"
     SUB_TITLE = "Local coding agent"
@@ -252,8 +335,7 @@ class CodingAgentApp(App[None]):
     #stream-kind, #live-output, #reasoning-panel, #activity-panel, #side-pane { display: none; }
     #composer { height: auto; min-height: 9; max-height: 14; margin-top: 1; }
     #attachment-row { height: 3; min-height: 3; }
-    #attachment-path { width: 1fr; height: 3; }
-    #attach-file { width: 12; height: 3; margin-left: 1; }
+    #attach-file { width: 14; height: 3; margin-right: 1; }
     #record-voice { width: 16; height: 3; margin-left: 1; }
     #prompt { height: 5; min-height: 3; border: round #475569; }
     #buttons { height: 3; margin-top: 1; align-vertical: middle; }
@@ -375,11 +457,7 @@ class CodingAgentApp(App[None]):
                         yield RichLog(id="activity-detail", wrap=True, markup=False, highlight=False)
             with Vertical(id="composer"):
                 with Horizontal(id="attachment-row"):
-                    yield Input(
-                        placeholder="Attach workspace file · code, image, video, audio or document",
-                        id="attachment-path",
-                    )
-                    yield Button("Attach", id="attach-file")
+                    yield Button("Attach file", id="attach-file")
                     yield Button("Record voice", id="record-voice")
                 yield TextArea("", id="prompt", show_line_numbers=False, soft_wrap=True)
                 with Horizontal(id="buttons"):

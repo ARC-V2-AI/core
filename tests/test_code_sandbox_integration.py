@@ -41,11 +41,13 @@ def test_work_only_shell_and_process_tools_use_the_sdk_sandbox():
     assert 'if execution_mode == "work":' in source
     assert 'sandbox = self._get_workspace_sandbox()' in source
     assert "completed = sandbox.run(command, timeout_s=timeout)" in source
+    assert "cwd = cwd or \".\"" in source
+    assert 'cwd[len("/workspace/"):]' in source
     assert "process = sandbox.start_process(command, cwd=cwd)" in source
     assert "def process_status(process_id: str)" in source
     assert "def process_output(process_id: str)" in source
     assert "def stop_process(process_id: str)" in source
-    assert "Work-only shell commands and long-running processes must use the SDK's Linux bubblewrap sandbox" in source
+    assert "Shell and long-running processes run through the SDK bubblewrap sandbox" in source
 
 
 

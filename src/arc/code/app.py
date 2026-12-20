@@ -21,6 +21,8 @@ import ast
 import hashlib
 import json
 import os
+import shutil
+import signal
 import subprocess
 import time
 import uuid
@@ -214,6 +216,7 @@ class ApprovalScreen(ModalScreen[bool]):
                         id="attachment-path",
                     )
                     yield Button("Attach", id="attach-file")
+                    yield Button("Record voice", id="record-voice")
                 yield TextArea("", id="prompt", show_line_numbers=False, soft_wrap=True)
                 with Horizontal(id="buttons"):
                     yield Button("Send  Enter", id="send", variant="primary")
@@ -336,6 +339,12 @@ class ApprovalScreen(ModalScreen[bool]):
         self._write_log("Ready. Describe a task or attach a file.", "#86efac")
 
     def on_unmount(self) -> None:
+        recording = self._voice_recording
+        if recording is not None and recording.poll() is None:
+            try:
+                recording.send_signal(signal.SIGINT)
+            except Exception:
+                recording.terminate()
         if self.main_agent is not None:
             try:
                 self.main_agent.save(title=f"ARC Code · {self.workspace.name}")
@@ -2304,6 +2313,7 @@ class ApprovalScreen(ModalScreen[bool]):
 
     @work(thread=True, exclusive=True, group="attachment")
     def _attach_file_worker(self, path: str) -> None:
+        self._attachment_busy = True
         try:
             target = self._resolve_workspace_path(path)
             if is_sensitive_path(target):
@@ -2327,7 +2337,13 @@ class ApprovalScreen(ModalScreen[bool]):
                 + (f"\nWarnings: {'; '.join(map(str, warnings))}" if warnings else "")
                 + "\n[END ATTACHMENT]\n"
             )
-            self._pending_attachment_context += block
+            self._pending_attachment_context = (
+                self._pending_attachment_context + block
+            )[-24_000:]
+            # Voice recordings are temporary transport files; retain the
+            # extracted Runtime result in the conversation, not the WAV blob.
+            if target.name.startswith("voice-input-") and target.parent == (self.workspace / ".arc" / "recordings"):
+                target.unlink(missing_ok=True)
             self.call_from_thread(
                 self._write_log, f"Attached {relative} · {kind}", "#93c5fd"
             )
@@ -2340,6 +2356,92 @@ class ApprovalScreen(ModalScreen[bool]):
                 f"Attachment failed: {type(exc).__name__}: {exc}",
                 "#fca5a5",
             )
+        finally:
+            self._attachment_busy = False
+
+    def _toggle_voice_recording(self) -> None:
+        process = self._voice_recording
+        if process is not None and process.poll() is None:
+            self._stop_voice_recording_worker()
+            return
+
+        recorder = shutil.which("arecord")
+        command: list[str]
+        if recorder:
+            command = [
+                recorder, "-q", "-f", "S16_LE", "-r", "16000", "-c", "1",
+                "-t", "wav",
+            ]
+        else:
+            ffmpeg = shutil.which("ffmpeg")
+            if not ffmpeg:
+                self._write_log(
+                    "Voice recording needs arecord or ffmpeg. Install alsa-utils or ffmpeg.",
+                    "#fca5a5",
+                )
+                return
+            command = [
+                ffmpeg, "-hide_banner", "-loglevel", "error", "-f", "pulse",
+                "-i", "default", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le",
+                "-y",
+            ]
+
+        recording_dir = self.workspace / ".arc" / "recordings"
+        recording_dir.mkdir(parents=True, exist_ok=True)
+        path = recording_dir / f"voice-input-{uuid.uuid4().hex[:12]}.wav"
+        command.append(str(path))
+        try:
+            self._voice_recording = subprocess.Popen(
+                command, cwd=self.workspace, stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+        except OSError as exc:
+            self._write_log(f"Could not start microphone recording: {exc}", "#fca5a5")
+            return
+        self._voice_recording_path = path
+        button = self.query_one("#record-voice", Button)
+        button.label = "Stop recording"
+        button.variant = "error"
+        self._write_log("Recording voice · press Stop recording when finished.", "#93c5fd")
+
+    @work(thread=True, exclusive=True, group="voice")
+    def _stop_voice_recording_worker(self) -> None:
+        process = self._voice_recording
+        path = self._voice_recording_path
+        self._voice_recording = None
+        self._voice_recording_path = None
+        try:
+            if process is not None and process.poll() is None:
+                process.send_signal(signal.SIGINT)
+                try:
+                    process.wait(timeout=8)
+                except subprocess.TimeoutExpired:
+                    process.terminate()
+                    process.wait(timeout=2)
+            if path is None or not path.is_file() or path.stat().st_size <= 44:
+                self.call_from_thread(
+                    self._write_log,
+                    "No audio was captured. Check the microphone and input device.",
+                    "#fca5a5",
+                )
+                return
+            relative = str(path.relative_to(self.workspace))
+            self.call_from_thread(
+                self._write_log, "Voice captured · processing with ARC Runtime…", "#93c5fd"
+            )
+            self.call_from_thread(self._attach_file_worker, relative)
+        except Exception as exc:
+            self.call_from_thread(
+                self._write_log, f"Could not finish voice recording: {exc}", "#fca5a5"
+            )
+        finally:
+            self.call_from_thread(self._reset_voice_record_button)
+
+    def _reset_voice_record_button(self) -> None:
+        button = self.query_one("#record-voice", Button)
+        button.label = "Record voice"
+        button.variant = "default"
 
     @work(thread=True, exclusive=True, group="agent")
     def _run_direct_subagent_worker(self, task: str) -> None:
@@ -2732,6 +2834,9 @@ class ApprovalScreen(ModalScreen[bool]):
         prompt = prompt_widget.text.strip()
         if not prompt:
             return
+        if self._attachment_busy:
+            self._write_log("An attachment is still being processed. Send the task when it finishes.", "#fbbf24")
+            return
         prompt_widget.clear()
         if prompt.startswith("/") and self._handle_command(prompt):
             return
@@ -2765,6 +2870,8 @@ class ApprovalScreen(ModalScreen[bool]):
             path = self.query_one("#attachment-path", Input).value.strip()
             if path:
                 self._attach_file_worker(path)
+        elif event.button.id == "record-voice":
+            self._toggle_voice_recording()
         elif event.button.id == "send":
             self.action_send_prompt()
         elif event.button.id == "clear":

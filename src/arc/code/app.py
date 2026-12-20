@@ -55,7 +55,7 @@ DEFAULT_URL = os.getenv("ARC_RUNTIME_URL", "http://127.0.0.1:7842")
 MAX_READ_CHARS = 16_000
 MAX_TOOL_OUTPUT = 8_000
 MAX_ACTIVITY_ITEMS = 80
-MAX_EVENT_DETAIL_CHARS = 2_400
+MAX_EVENT_DETAIL_CHARS = 8_000
 DEFAULT_SUBAGENT_CONTEXT = 8_192
 
 
@@ -163,23 +163,29 @@ class CodingAgentApp(App[None]):
     #main-pane { width: 3fr; min-width: 52; border: round #334155; padding: 1; background: #0d1425; }
     #side-pane { width: 52; min-width: 44; border: round #334155; padding: 1; margin-left: 1; height: 1fr; overflow-y: auto; background: #0d1425; }
     .section-title { color: #7dd3fc; text-style: bold; height: 1; margin-bottom: 1; }
-    #conversation { height: 1fr; min-height: 10; border: round #263449; padding: 0 1; scrollbar-gutter: stable; }
+    #conversation { height: 2fr; min-height: 9; border: round #263449; padding: 0 1; scrollbar-gutter: stable; }
+    #tool-calls-panel { height: 9; min-height: 6; border: round #263449; padding: 0 1; margin-top: 1; background: #101725; }
+    #tool-call-heading { height: 1; color: #9eacbd; text-style: bold; }
+    #tool-call-feed { height: 1fr; overflow-y: auto; }
+    .tool-call-card { height: auto; max-height: 12; margin-bottom: 1; border: round #263449; }
+    .tool-call-detail { height: auto; max-height: 9; overflow-y: auto; padding: 0 1; color: #aebccd; }
     #stream-panel { height: 6; min-height: 5; border: round #263449; padding: 0 1; background: #101725; }
     #stream-header { height: 1; }
+    #stream-marker { width: 2; color: #64748b; }
     #stream-status { width: 1fr; color: #d7dee8; }
     #stream-kind { width: 20; color: #8190a3; text-align: right; }
     #live-output { height: 4; min-height: 3; padding: 0 1; overflow-y: auto; color: #d7dee8; }
     #reasoning-panel { height: auto; max-height: 9; margin-top: 1; border: round #313d4d; }
     #reasoning-output { height: auto; max-height: 7; padding: 0 1; overflow-y: auto; color: #9aa8b8; }
-    #activity-panel { height: 9; min-height: 7; border: round #263449; padding: 0 1; margin-top: 1; background: #101725; }
+    #activity-panel { height: 13; min-height: 9; border: round #263449; padding: 0 1; margin-top: 1; background: #101725; }
     #activity-heading { height: 1; }
     #activity-title { width: 1fr; color: #9eacbd; text-style: bold; }
     #activity-count { width: auto; color: #718096; }
-    #activity-content { height: 6; }
-    #activity-events { width: 2fr; height: 6; }
-    #activity-detail-panel { width: 3fr; height: 6; padding: 0 1; border-left: solid #263449; }
+    #activity-content { height: 10; }
+    #activity-events { width: 2fr; height: 10; }
+    #activity-detail-panel { width: 3fr; height: 10; padding: 0 1; border-left: solid #263449; }
     #activity-detail-title { height: 1; color: #8190a3; text-style: bold; }
-    #activity-detail { height: 1fr; overflow-y: auto; color: #b7c1ce; }
+    #activity-detail { height: 9; overflow-y: auto; color: #b7c1ce; }
     #composer { height: 10; margin-top: 1; }
     #prompt-mode-label { height: 1; color: #8190a3; text-style: bold; }
     #prompt { height: 5; border: round #475569; }
@@ -203,7 +209,7 @@ class CodingAgentApp(App[None]):
     .setting-label { color: #94a3b8; margin-top: 1; height: 1; }
     .setting-help { color: #64748b; height: auto; margin: 0 0 1 0; }
     .setting-input { height: 3; width: 100%; }
-    #overflow-policy, #execution-mode, #approval-mode { width: 100%; }
+    #overflow-policy, #execution-mode, #approval-mode, #reasoning-effort { width: 100%; }
     .setting-subtitle { color: #9eacbd; text-style: bold; margin-top: 1; height: 1; }
     #runtime-details, #memory-details, #token-status, #usage-status { color: #b7c1ce; }
     DataTable { border: none; background: #101725; }
@@ -220,7 +226,10 @@ class CodingAgentApp(App[None]):
     #runtime-details { height: auto; min-height: 5; }
     #memory-panel { height: auto; min-height: 5; border: round #263449; padding: 1; margin-bottom: 1; }
     #memory-details { height: auto; min-height: 3; }
-    #subagent-preview { height: 7; overflow-y: auto; }
+    #subagent-task { height: auto; max-height: 4; color: #94a3b8; }
+    #subagent-preview { height: 8; overflow-y: auto; }
+    #subagent-context-panel { height: auto; margin-top: 1; border: round #263449; }
+    #subagent-context-details { height: auto; max-height: 8; overflow-y: auto; color: #aebccd; }
     #settings-panel { padding-bottom: 1; }
     #token-status, #usage-status, #subagent-token { height: auto; }
     Footer { background: #111827; }
@@ -258,6 +267,15 @@ class CodingAgentApp(App[None]):
         self._activity_order: list[str] = []
         self._selected_activity_id: str | None = None
         self._activity_follow_latest = True
+        self._tool_call_widgets: dict[str, dict[str, Any]] = {}
+        self._tool_call_order: list[str] = []
+        self._tool_call_started_at: dict[str, float] = {}
+        self._announced_tool_calls: set[str] = set()
+        self._stream_active = False
+        self._stream_status_base = "Ready for a task."
+        self._active_tool_call_id: str | None = None
+        self._pulse_phase = False
+        self._main_context_handoff: dict[str, Any] = {}
         self._current_reasoning = ""
         self.session_id = "arc-code-" + hashlib.sha256(str(self.workspace).encode()).hexdigest()[:20]
 
@@ -269,8 +287,13 @@ class CodingAgentApp(App[None]):
                 yield RichLog(
                     id="conversation", wrap=True, markup=False, highlight=False
                 )
+                with Vertical(id="tool-calls-panel"):
+                    yield Static("TOOL CALLS · expand a call to inspect its payload", id="tool-call-heading")
+                    with Vertical(id="tool-call-feed"):
+                        yield Static("No tool calls yet.", id="tool-call-empty", classes="muted")
                 with Vertical(id="stream-panel"):
                     with Horizontal(id="stream-header"):
+                        yield Static("·", id="stream-marker")
                         yield Static("Ready for a task.", id="stream-status")
                         yield Static("OUTPUT", id="stream-kind")
                     yield Static("The agent's response will appear here.", id="live-output", markup=False)
@@ -288,10 +311,8 @@ class CodingAgentApp(App[None]):
                         yield DataTable(id="activity-events", cursor_type="row", zebra_stripes=True)
                         with Vertical(id="activity-detail-panel"):
                             yield Static("EVENT DETAIL", id="activity-detail-title")
-                            yield Static(
-                                "Select a tool call to inspect its arguments and result.",
-                                id="activity-detail",
-                                markup=False,
+                            yield RichLog(
+                                id="activity-detail", wrap=True, markup=False, highlight=False
                             )
                 with Vertical(id="composer"):
                     yield Static("TASK", id="prompt-mode-label")
@@ -340,10 +361,11 @@ class CodingAgentApp(App[None]):
                 yield Static("TEMPORARY SUBAGENT", classes="section-title")
                 with Vertical(id="subagent-panel"):
                     yield Static("State: IDLE", id="subagent-state")
-                    yield Static(
-                        "No delegated task.", id="subagent-preview", markup=False
-                    )
+                    yield Static("No delegated task.", id="subagent-task", markup=False)
+                    yield RichLog(id="subagent-preview", wrap=True, markup=False, highlight=False)
                     yield Static("Usage: —", id="subagent-token", markup=False)
+                    with Collapsible(title="RUNTIME CONTEXT HANDOFF", id="subagent-context-panel", collapsed=True):
+                        yield Static("No context handoff has occurred.", id="subagent-context-details", markup=False)
                 yield Static("GENERATION SETTINGS", classes="section-title")
                 with Vertical(id="settings-panel"):
                     yield Static("Execution mode", classes="setting-label")
@@ -409,14 +431,27 @@ class CodingAgentApp(App[None]):
                         allow_blank=False,
                     )
                     yield Static("EXECUTION SAFEGUARDS", classes="setting-subtitle")
-                    with Horizontal(id="reasoning-row", classes="setting-toggle"):
-                        yield Static("Reasoning effort", classes="setting-toggle-label")
-                        yield Static("ON", id="reasoning-state", classes="setting-toggle-state")
-                        yield Switch(
-                            value=True,
-                            id="reasoning",
-                            tooltip="Send the runtime reasoning-effort hint with each request.",
-                        )
+                    yield Static("Reasoning effort", classes="setting-label")
+                    yield Select(
+                        [
+                            ("Auto · follow model template", "auto"),
+                            ("None · no reasoning", "none"),
+                            ("Low", "low"),
+                            ("Medium", "medium"),
+                            ("High", "high"),
+                        ],
+                        value="medium",
+                        id="reasoning-effort",
+                        classes="setting-input",
+                        allow_blank=False,
+                    )
+                    yield Static(
+                        "Effort is a request-level hint; the model template determines how it is applied.",
+                        id="reasoning-description",
+                        classes="setting-help",
+                    )
+                    yield Static("Tool-call output budget (tokens)", classes="setting-label")
+                    yield Input(value="4096", id="max-tool-call", classes="setting-input")
                     with Horizontal(id="shell-row", classes="setting-toggle"):
                         yield Static("Shell commands", classes="setting-toggle-label")
                         yield Static("OFF", id="shell-state", classes="setting-toggle-state")
@@ -439,7 +474,8 @@ class CodingAgentApp(App[None]):
         activity_table.cursor_type = "row"
         activity_table.zebra_stripes = True
         self.client = InferenceClient(self.url, timeout=180)
-        self.main_agent = self._create_main_agent()
+        self._current_settings = self._settings()
+        self.main_agent = self._create_main_agent(self._current_settings)
         try:
             self.main_agent.open_session(self.session_id)
             self._write_log(f"Resumed workspace session {self.session_id}.", "#94a3b8")
@@ -450,7 +486,24 @@ class CodingAgentApp(App[None]):
             self.main_agent.initialize()
         except Exception as exc:
             self._write_log(f"Memory initialization warning: {exc}", "#fbbf24")
-        self._current_settings = self._settings()
+        try:
+            context = self.main_agent.create_runtime_context()
+            context_status = context.status()
+            self._record_context_handoff("MAIN CONTEXT CREATED", {
+                "context_id": context.id,
+                "context": context_status,
+                "message_count": len(self.main_agent.messages),
+            }, "DONE")
+            self._write_log(
+                f"Runtime context attached · {context.id} · {len(self.main_agent.messages)} messages seeded.",
+                "#86efac",
+            )
+        except Exception as exc:
+            self._write_log(
+                f"Retained Runtime context unavailable; using stateless requests: {type(exc).__name__}: {exc}",
+                "#fbbf24",
+            )
+        self.set_interval(0.7, self._tick_activity_marker)
         self.query_one("#prompt", TextArea).focus()
         self.refresh_runtime_worker()
         self._write_log(f"Workspace: {self.workspace}", "#94a3b8")
@@ -465,6 +518,12 @@ class CodingAgentApp(App[None]):
                 self.main_agent.save(title=f"ARC Code · {self.workspace.name}")
             except Exception:
                 pass
+            context = getattr(self.main_agent, "runtime_context", None)
+            if context is not None and not context.released:
+                try:
+                    context.release()
+                except Exception:
+                    pass
         if self.client is not None:
             self.client.close()
 
@@ -513,14 +572,23 @@ class CodingAgentApp(App[None]):
         self._set_context_input("context-limit", context_limit)
         self._set_context_input("subagent-context-limit", subagent_context_limit)
         self.query_one("#max-output", Input).value = str(max_output_tokens)
+        reasoning_effort = str(self.query_one("#reasoning-effort", Select).value or "medium")
+        if reasoning_effort not in {"auto", "none", "low", "medium", "high"}:
+            reasoning_effort = "medium"
+        max_tool_call_tokens = integer(
+            "max-tool-call", 4096, 256, max(256, context_limit - 256)
+        )
+        self.query_one("#max-tool-call", Input).value = str(max_tool_call_tokens)
         return {
             "max_output_tokens": max_output_tokens,
+            "max_tool_call_tokens": max_tool_call_tokens,
             "context_limit": context_limit,
             "subagent_context_limit": subagent_context_limit,
+            "subagent_max_tool_call_tokens": min(
+                max_tool_call_tokens, max(256, subagent_context_limit // 8)
+            ),
             "temperature": temperature,
-            "reasoning_effort": "on"
-            if self.query_one("#reasoning", Switch).value
-            else "none",
+            "reasoning_effort": reasoning_effort,
             "context_overflow": overflow,
             "allow_shell": self.query_one("#allow-shell", Switch).value,
             "execution_mode": execution_mode,
@@ -552,7 +620,6 @@ class CodingAgentApp(App[None]):
         """Keep visible ON/OFF states synchronized with safety switches."""
         switch_id = event.switch.id
         status_ids = {
-            "reasoning": "reasoning-state",
             "allow-shell": "shell-state",
         }
         status_id = status_ids.get(switch_id or "")
@@ -596,6 +663,17 @@ class CodingAgentApp(App[None]):
             return
         if widget_id == "approval-mode":
             self._update_approval_description()
+        elif widget_id == "reasoning-effort":
+            descriptions = {
+                "auto": "Follow the model's native template behavior.",
+                "none": "Disable model-native reasoning when supported.",
+                "low": "Use a small reasoning budget.",
+                "medium": "Use a balanced reasoning budget.",
+                "high": "Allow a larger reasoning budget; model behavior remains template-dependent.",
+            }
+            self.query_one("#reasoning-description", Static).update(
+                descriptions.get(str(event.value), descriptions["medium"])
+            )
 
     def _update_approval_description(self) -> None:
         mode = str(self.query_one("#approval-mode", Select).value or "manual")
@@ -619,15 +697,20 @@ class CodingAgentApp(App[None]):
             )
         self.query_one("#approval-description", Static).update(text)
 
-    def _create_main_agent(self):
+    def _create_main_agent(self, settings: dict[str, Any] | None = None):
         assert self.client is not None
+        settings = settings or self._settings()
         tools = self._workspace_tools() + [self._delegate_tool()]
         return self.client.agent(
             instructions=MAIN_INSTRUCTIONS,
             tools=tools,
             max_iterations=8,
-            max_output_tokens=1024,
-            context_limit=self._requested_context_limit,
+            max_output_tokens=settings["max_output_tokens"],
+            max_tool_call_tokens=settings["max_tool_call_tokens"],
+            subagent_context_limit=settings["subagent_context_limit"],
+            subagent_max_tool_call_tokens=settings["subagent_max_tool_call_tokens"],
+            context_limit=settings["context_limit"],
+            reasoning_effort=settings["reasoning_effort"],
             context_overflow="truncate",
             tool_choice="auto",
             memory=True,
@@ -921,116 +1004,213 @@ class CodingAgentApp(App[None]):
     def _run_subagent(
         self, task: str, focus: str, *, parent_agent: str = "MAIN"
     ) -> dict[str, Any]:
+        """Run the SDK-managed subagent with a bounded budget and real KV handoff."""
         if self._active_subagent:
-            return {
-                "ok": False,
-                "error": "A subagent is already active. Wait for it to finish.",
-            }
+            return {"ok": False, "error": "A subagent is already active. Wait for it to finish."}
         if not task.strip():
             return {"ok": False, "error": "Subagent task cannot be empty."}
+        if self.main_agent is None:
+            return {"ok": False, "error": "Main agent is not initialized."}
+
         self._active_subagent = True
         subagent_id = f"sub-{uuid.uuid4().hex[:7]}"
         settings = dict(self._current_settings)
-        subagent_context_limit = min(
-            settings.get("subagent_context_limit", DEFAULT_SUBAGENT_CONTEXT),
+        context_limit = min(
+            int(settings.get("subagent_context_limit", DEFAULT_SUBAGENT_CONTEXT)),
             self.context_capacity,
-            settings["context_limit"],
+            int(settings.get("context_limit", self.context_capacity)),
         )
-        settings["context_limit"] = max(256, subagent_context_limit)
-        settings["max_output_tokens"] = min(
-            settings["max_output_tokens"], 768, max(64, settings["context_limit"] - 256)
+        tool_budget = min(
+            int(settings.get("subagent_max_tool_call_tokens", 1024)),
+            max(256, context_limit // 8),
         )
-        output: list[str] = []
-        subagent = None
-        succeeded = False
+        output_budget = min(
+            int(settings.get("max_output_tokens", 768)),
+            768,
+            max(64, context_limit - tool_budget - 256),
+        )
         started = time.perf_counter()
-        if parent_agent == "MAIN":
-            self.call_from_thread(
-                self._set_agent_state, "MAIN", "PAUSED · SUBAGENT RUNNING"
-            )
-        else:
-            self.call_from_thread(self._set_agent_state, "MAIN", "IDLE · USER SUBAGENT")
+        succeeded = False
+        handoff: dict[str, Any] = {}
         self._current_tool_agent = "SUBAGENT"
+        self.call_from_thread(self._set_agent_state, "MAIN", "PAUSED · SUBAGENT RUNNING")
         self.call_from_thread(
             self._set_subagent_state,
             "RUNNING",
-            f"{subagent_id}\nFocus: {focus}\nTask: {task}",
+            f"{subagent_id} · {focus}",
         )
+        self.call_from_thread(self._set_subagent_task, task)
+        self.call_from_thread(self._set_subagent_preview, (
+            "Preparing delegated task…\n"
+            f"Context limit  {context_limit:,} tokens\n"
+            f"Tool budget    {tool_budget:,} tokens"
+        ))
+        self.call_from_thread(self._set_stream_status, "Delegating bounded task to subagent", "SUBAGENT")
+        self.call_from_thread(self._upsert_activity, {
+            "id": f"{subagent_id}-started",
+            "time": time.strftime("%H:%M:%S"),
+            "event": "Subagent started",
+            "tool": "subagent",
+            "state": "RUNNING",
+            "arguments": {
+                "task": task,
+                "focus": focus,
+                "context_limit": context_limit,
+                "max_tool_call_tokens": tool_budget,
+            },
+            "agent": parent_agent,
+        })
         try:
             assert self.client is not None
-            subagent = self.client.agent(
+            self._main_context_handoff = {
+                "parent_context_id": getattr(self.main_agent.runtime_context, "id", None),
+                "started_at": time.strftime("%H:%M:%S"),
+                "context_limit": context_limit,
+                "max_tool_call_tokens": tool_budget,
+            }
+            report = self.main_agent.run_subagent(
+                task,
                 instructions=SUBAGENT_INSTRUCTIONS,
                 tools=self._workspace_tools(read_only=True),
                 max_iterations=10,
-                max_output_tokens=settings["max_output_tokens"],
-                context_limit=settings["context_limit"],
-                context_overflow=settings["context_overflow"],
-                tool_choice="auto",
-                trace_callback=lambda event: self._trace_callback("SUBAGENT", event),
-            )
-            self._inspect_context("SUBAGENT", subagent, task, settings)
-            for event in subagent.stream(
-                task,
+                max_output_tokens=output_budget,
+                max_tool_call_tokens=tool_budget,
+                context_limit=context_limit,
+                context_overflow="reject",
+                temperature=settings.get("temperature", 0.2),
+                reasoning_effort=settings.get("reasoning_effort", "medium"),
                 trace=True,
-                max_output_tokens=settings["max_output_tokens"],
-                context_limit=settings["context_limit"],
-                context_overflow=settings["context_overflow"],
-                temperature=settings["temperature"],
-                reasoning_effort=settings["reasoning_effort"],
-            ):
-                if isinstance(event, StreamEvent):
-                    if event.text:
-                        output.append(event.text)
-                        preview = "".join(output)[-3500:]
-                        self.call_from_thread(self._set_subagent_preview, preview)
-                    self._capture_usage("SUBAGENT", event)
-                elif isinstance(event, AgentEvent):
-                    self._handle_agent_event("SUBAGENT", event)
-            result = (
-                subagent.last_result.text
-                if subagent.last_result
-                else "".join(output).strip()
             )
-            succeeded = bool(result.strip())
-            report = {
+            handoff = dict(report.get("runtime_handoff") or {})
+            self._main_context_handoff.update(handoff)
+            findings = str(report.get("findings") or "").strip()
+            limitations = report.get("limitations") or []
+            succeeded = bool(findings) and not bool(limitations)
+            duration = round(time.perf_counter() - started, 2)
+            result = {
                 "ok": succeeded,
                 "subagent_id": subagent_id,
                 "focus": focus,
-                "result": result[:6000],
-                "duration_seconds": round(time.perf_counter() - started, 2),
-                "note": "Subagent local history was discarded after returning this result.",
+                "result": findings[:8_000],
+                "decisions": report.get("decisions") or [],
+                "artifacts": report.get("artifacts") or [],
+                "unresolved_questions": report.get("unresolved_questions") or [],
+                "limitations": limitations,
+                "runtime_handoff": handoff,
+                "duration_seconds": duration,
             }
+            preview = [
+                findings or "Subagent returned no findings.",
+                "",
+                "RUNTIME HANDOFF",
+                self._format_handoff_summary(handoff),
+            ]
+            if limitations:
+                preview.extend(["", "LIMITATIONS", json.dumps(limitations, ensure_ascii=False, indent=2)])
+            self.call_from_thread(self._set_subagent_preview, "\n".join(preview))
             self.call_from_thread(
                 self._set_subagent_state,
-                "COMPLETED",
-                f"{subagent_id}\nFocus: {focus}\nCompleted in {report['duration_seconds']}s",
+                "COMPLETED" if succeeded else "COMPLETED · REVIEW REPORT",
+                f"{subagent_id} · {duration:.1f}s",
+            )
+            self.call_from_thread(self._set_subagent_context, handoff)
+            self.call_from_thread(self._upsert_activity, {
+                "id": f"{subagent_id}-completed",
+                "time": time.strftime("%H:%M:%S"),
+                "event": "Subagent completed",
+                "tool": "subagent",
+                "state": "DONE" if succeeded else "WARNING",
+                "arguments": {
+                    "subagent_id": subagent_id,
+                    "context_limit": context_limit,
+                    "max_tool_call_tokens": tool_budget,
+                },
+                "result": result,
+                "duration_ms": duration * 1000,
+                "agent": parent_agent,
+            })
+            return result
+        except Exception as exc:
+            duration = round(time.perf_counter() - started, 2)
+            self.call_from_thread(
+                self._set_subagent_state,
+                "FAILED",
+                f"{subagent_id} · {type(exc).__name__}",
             )
             self.call_from_thread(
                 self._set_subagent_preview,
-                result[:3500] or "Subagent returned no text.",
+                f"{type(exc).__name__}: {exc}\n\n"
+                "Check the Activity feed for context-budget and Runtime handoff details.",
             )
-            return report
-        except Exception as exc:
-            self.call_from_thread(
-                self._set_subagent_state, "FAILED", f"{subagent_id}\n{exc}"
-            )
-            return {"ok": False, "subagent_id": subagent_id, "error": str(exc)}
+            self.call_from_thread(self._set_subagent_context, handoff)
+            self.call_from_thread(self._upsert_activity, {
+                "id": f"{subagent_id}-failed",
+                "time": time.strftime("%H:%M:%S"),
+                "event": "Subagent failed",
+                "tool": "subagent",
+                "state": "FAILED",
+                "arguments": {
+                    "task": task,
+                    "context_limit": context_limit,
+                    "max_tool_call_tokens": tool_budget,
+                },
+                "error": f"{type(exc).__name__}: {exc}",
+                "duration_ms": duration * 1000,
+                "result": handoff,
+                "agent": parent_agent,
+            })
+            return {
+                "ok": False, "subagent_id": subagent_id,
+                "error": str(exc), "runtime_handoff": handoff,
+            }
         finally:
-            if subagent is not None:
-                try:
-                    subagent.reset()
-                except Exception:
-                    pass
-                del subagent
             self._active_subagent = False
             self._current_tool_agent = "MAIN"
             if parent_agent == "MAIN":
-                parent_state = (
-                    "RESUMING · SUBAGENT COMPLETED"
-                    if succeeded
-                    else "RESUMING · SUBAGENT FAILED"
+                self.call_from_thread(
+                    self._set_agent_state, "MAIN",
+                    "RESUMING · SUBAGENT FINISHED" if succeeded else "RESUMING · SUBAGENT RETURNED",
                 )
-                self.call_from_thread(self._set_agent_state, "MAIN", parent_state)
+
+    @staticmethod
+    def _format_handoff_summary(handoff: dict[str, Any]) -> str:
+        if not handoff:
+            return "No Runtime context handoff was reported."
+        suspend = handoff.get("parent_suspend") or {}
+        resume = handoff.get("parent_resume") or {}
+        child_release = handoff.get("child_release") or {}
+        child = handoff.get("child_context") or {}
+        snapshot = suspend.get("snapshot_available")
+        snapshot_state = (
+            "available" if snapshot is True
+            else "not available" if snapshot is False
+            else "not reported"
+        )
+        lines = [
+            f"Parent context available  {handoff.get('parent_context_available', 'not reported')}",
+            f"Parent context ID  {suspend.get('context_id', handoff.get('parent_context_id', 'not reported'))}",
+            f"Host RAM snapshot  {snapshot_state}",
+            f"Snapshot size  {CodingAgentApp._format_bytes(suspend.get('snapshot_bytes'))}",
+            f"Child context ID  {child.get('context_id', 'not reported')}",
+            f"Child context limit  {child.get('context_limit', handoff.get('context_limit', 'not reported'))} tokens",
+            f"Child tool-call budget  {child.get('max_tool_call_tokens', handoff.get('max_tool_call_tokens', 'not reported'))} tokens",
+            f"Child context released  {child_release.get('released', 'not reported')}",
+            f"Parent restored from snapshot  {resume.get('restored', 'not reported')}",
+            f"Parent reconstructed from transcript  {resume.get('reconstructed', 'not reported')}",
+        ]
+        if handoff.get("parent_resume_error"):
+            lines.append(f"Resume error  {handoff['parent_resume_error']}")
+        if handoff.get("parent_rebuilt"):
+            lines.append(f"New parent context  {handoff['parent_rebuilt'].get('context_id', 'created')}")
+        return "\n".join(lines)
+
+    @staticmethod
+    def _format_bytes(value: Any) -> str:
+        try:
+            amount = int(value)
+        except (TypeError, ValueError):
+            return "not reported"
+        return f"{amount / (1024 * 1024):.1f} MiB ({amount:,} bytes)"
 
     def _resolve_workspace_path(self, raw_path: str) -> Path:
         return resolve_workspace_path(self.workspace, raw_path)
@@ -1057,8 +1237,9 @@ class CodingAgentApp(App[None]):
             "workspace, non-destructive, free of credential/private-key exposure, and proportionate. "
             "For file changes, check the diff for unrelated edits, secret material, destructive behavior, "
             "or suspicious code. Do not approve merely because the main agent requested it.\n\n"
-            "Your first output line must be exactly APPROVE or REJECT. Then give one concise reason. "
-            "When uncertain, REJECT."
+            "Return the required structured task report JSON. Put APPROVE or REJECT as the first line "
+            "of the findings string, followed by one concise reason. Do not approve merely because the "
+            "main agent requested it. When uncertain, REJECT."
         )
         self.call_from_thread(self._set_stream_status, "Subagent reviewing proposed operation", "REVIEW")
         result = self._run_subagent(review_task, "approval-review", parent_agent="MAIN")
@@ -1274,11 +1455,17 @@ class CodingAgentApp(App[None]):
                 "agent": agent_name,
             })
             self.call_from_thread(self._set_stream_status, "Task completed", "DONE")
+        elif event_type.startswith("subagent_"):
+            self.call_from_thread(
+                self._handle_subagent_sdk_event, event_type, dict(event.data or {})
+            )
+            return
         elif event_type == "tool_call_started":
             self._current_tool_agent = agent_name
             name = str(event.data.get("name", "tool"))
             call_id = str(event.data.get("call_id") or f"{agent_name}-{time.time_ns()}")
             label = self._tool_activity_label(name)
+            self.call_from_thread(self._upsert_tool_call, call_id, agent_name, name, "RUNNING")
             item = {
                 "id": call_id,
                 "time": time.strftime("%H:%M:%S"),
@@ -1296,6 +1483,10 @@ class CodingAgentApp(App[None]):
             name = str(event.data.get("name", "tool"))
             success = bool(event.data.get("success", False))
             duration = float(event.data.get("duration_ms", 0.0))
+            self.call_from_thread(
+                self._upsert_tool_call, call_id, agent_name, name,
+                "DONE" if success else "FAILED", duration_ms=duration
+            )
             item = {
                 "id": call_id,
                 "time": time.strftime("%H:%M:%S"),
@@ -1312,6 +1503,200 @@ class CodingAgentApp(App[None]):
                 "TOOL",
             )
             self.call_from_thread(self._set_agent_state, agent_name, "RUNNING")
+
+    def _upsert_tool_call(
+        self,
+        call_id: str,
+        agent_name: str,
+        name: str,
+        state: str,
+        *,
+        arguments: Any = None,
+        result: Any = None,
+        error: Any = None,
+        duration_ms: float | None = None,
+    ) -> None:
+        """Create/update an expandable tool card and a concise transcript marker."""
+        call_id = str(call_id or f"{agent_name}-{time.time_ns()}")
+        current = self._tool_call_widgets.get(call_id)
+        started = self._tool_call_started_at.setdefault(call_id, time.monotonic())
+        if current is None:
+            feed = self.query_one("#tool-call-feed", Vertical)
+            try:
+                feed.query_one("#tool-call-empty", Static).remove()
+            except Exception:
+                pass
+            arguments_widget = Static("Awaiting tool arguments…", markup=False)
+            result_widget = Static("Tool is running…", markup=False)
+            footer_widget = Static("", markup=False)
+            body = Vertical(
+                Static("ARGUMENTS", classes="muted"),
+                arguments_widget,
+                Static("RESULT", classes="muted"),
+                result_widget,
+                footer_widget,
+                classes="tool-call-detail",
+            )
+            card = Collapsible(
+                body, title=f"{agent_name} · {name} · {state}",
+                collapsed=True, classes="tool-call-card",
+            )
+            feed.mount(card)
+            current = {
+                "card": card, "arguments": arguments_widget,
+                "result": result_widget, "footer": footer_widget,
+                "agent": agent_name, "name": name,
+            }
+            self._tool_call_widgets[call_id] = current
+            self._tool_call_order.append(call_id)
+            self._write_log(f"{agent_name} · TOOL REQUESTED · {name}", "#fcd34d")
+            while len(self._tool_call_order) > 10:
+                expired = self._tool_call_order.pop(0)
+                old = self._tool_call_widgets.pop(expired, None)
+                if old:
+                    old["card"].remove()
+        else:
+            current["name"] = name
+            current["agent"] = agent_name
+
+        duration = duration_ms
+        if duration is None and state == "RUNNING":
+            duration = (time.monotonic() - started) * 1000
+        current["card"].title = f"{agent_name} · {name} · {state}"
+        if arguments is not None:
+            current["arguments"].update(_bounded_activity_value(arguments) or "—")
+        if result is not None:
+            current["result"].update(_bounded_activity_value(result) or "—")
+        if error is not None:
+            current["result"].update("ERROR\n" + (_bounded_activity_value(error) or "—"))
+        if duration is not None:
+            current["footer"].update(f"{duration / 1000:.2f}s")
+        if state in {"DONE", "FAILED"}:
+            self._tool_call_started_at.pop(call_id, None)
+            if self._active_tool_call_id == call_id:
+                self._active_tool_call_id = None
+            self._write_log(
+                f"{agent_name} · TOOL {state} · {name} · {duration / 1000:.2f}s"
+                if duration is not None else f"{agent_name} · TOOL {state} · {name}",
+                "#86efac" if state == "DONE" else "#fca5a5",
+            )
+        else:
+            self._active_tool_call_id = call_id
+            self._set_stream_status(self._tool_activity_label(name), "TOOL")
+
+    def _clear_tool_call_cards(self) -> None:
+        feed = self.query_one("#tool-call-feed", Vertical)
+        feed.remove_children()
+        feed.mount(Static("No tool calls yet.", id="tool-call-empty", classes="muted"))
+        self._tool_call_widgets.clear()
+        self._tool_call_order.clear()
+        self._tool_call_started_at.clear()
+        self._announced_tool_calls.clear()
+        self._active_tool_call_id = None
+
+    def _show_activity_detail(self, item: dict[str, Any]) -> None:
+        from rich.text import Text
+        log = self.query_one("#activity-detail", RichLog)
+        log.clear()
+        log.write(Text(self._render_activity_detail(item), style="#b7c1ce"))
+
+    def _record_context_handoff(
+        self, title: str, handoff: dict[str, Any], state: str = "INFO"
+    ) -> None:
+        self._main_context_handoff.update(handoff)
+        self._set_subagent_context(self._main_context_handoff)
+        self._upsert_activity({
+            "id": f"context-handoff-{time.time_ns()}",
+            "time": time.strftime("%H:%M:%S"),
+            "event": title,
+            "tool": "runtime_context",
+            "state": state,
+            "arguments": handoff,
+            "result": self._format_handoff_summary(self._main_context_handoff),
+            "agent": "RUNTIME",
+        })
+
+    def _set_subagent_context(self, handoff: dict[str, Any]) -> None:
+        self.query_one("#subagent-context-details", Static).update(
+            self._format_handoff_summary(handoff)
+        )
+        self.query_one("#subagent-context-panel", Collapsible).collapsed = not bool(handoff)
+
+    def _handle_subagent_sdk_event(self, event_type: str, data: dict[str, Any]) -> None:
+        """Render actual SDK/Runtime handoff lifecycle events, not inferred statuses."""
+        if event_type in {"subagent_tool_call_started", "subagent_tool_call_completed"}:
+            started = event_type.endswith("_started")
+            name = str(data.get("name", "tool"))
+            call_id = str(data.get("call_id") or f"SUB-{time.time_ns()}")
+            success = bool(data.get("success", False))
+            self._upsert_tool_call(
+                call_id, "SUBAGENT", name,
+                "RUNNING" if started else ("DONE" if success else "FAILED"),
+                arguments=data.get("arguments"), result=data.get("result"),
+                error=data.get("error"), duration_ms=data.get("duration_ms"),
+            )
+            self._upsert_activity({
+                "id": call_id, "time": time.strftime("%H:%M:%S"),
+                "event": self._tool_activity_label(name), "tool": name,
+                "state": "RUNNING" if started else ("DONE" if success else "FAILED"),
+                "arguments": data.get("arguments"), "result": data.get("result"),
+                "error": data.get("error"), "duration_ms": data.get("duration_ms"),
+                "agent": "SUBAGENT",
+            })
+            return
+        if "parent_context_suspended" in event_type:
+            self._main_context_handoff["parent_suspend"] = {
+                "context_id": data.get("context_id"),
+                "status": data.get("context_status"),
+                "snapshot_available": data.get("snapshot_available"),
+                "snapshot_bytes": data.get("snapshot_bytes"),
+            }
+            self._set_agent_state("MAIN", "PAUSED · KV SNAPSHOT IN HOST RAM")
+            self._record_context_handoff("Parent KV context suspended", self._main_context_handoff, "DONE")
+        elif "parent_context_resume_started" in event_type:
+            self._set_agent_state("MAIN", "RESTORING PARENT KV CONTEXT")
+            self._set_stream_status("Restoring main-agent Runtime context", "CONTEXT")
+        elif "parent_context_resumed" in event_type:
+            self._main_context_handoff["parent_resume"] = {
+                "restored": data.get("restored"),
+                "reconstructed": data.get("reconstructed"),
+                "context": data.get("context_status"),
+            }
+            self._record_context_handoff("Parent KV context resumed", self._main_context_handoff, "DONE")
+        elif "parent_context_rebuilt" in event_type:
+            self._main_context_handoff["parent_rebuilt"] = data
+            self._record_context_handoff("Parent KV context reconstructed", self._main_context_handoff, "WARNING")
+        elif "parent_context_resume_failed" in event_type:
+            self._main_context_handoff["parent_resume_error"] = data.get("reason")
+            self._record_context_handoff("Parent KV context restore failed", self._main_context_handoff, "FAILED")
+        elif "child_context_created" in event_type:
+            self._main_context_handoff["child_context"] = data
+            self._record_context_handoff("Child Runtime context created", self._main_context_handoff, "DONE")
+        elif event_type == "subagent_agent_started":
+            self._set_subagent_state("THINKING", "Subagent is preparing its first request")
+            self._set_stream_status("Subagent thinking · waiting for response", "SUBAGENT")
+        elif event_type == "subagent_runtime_request_submitted":
+            request_id = str(data.get("request_id") or time.time_ns())
+            self._upsert_activity({
+                "id": f"subagent-request-{request_id}",
+                "time": time.strftime("%H:%M:%S"),
+                "event": "Subagent request submitted",
+                "tool": "runtime_request",
+                "state": "WAITING",
+                "arguments": {"request_id": request_id},
+                "agent": "SUBAGENT",
+            })
+            self._set_subagent_state("RUNNING", "Waiting for Runtime response")
+        elif "child_context_released" in event_type:
+            self._main_context_handoff["child_release"] = {"released": data.get("released")}
+            self._record_context_handoff("Child Runtime context released", self._main_context_handoff, "DONE")
+        elif "child_context_release_failed" in event_type:
+            self._main_context_handoff["child_release_error"] = data.get("reason")
+            self._record_context_handoff("Child Runtime context release failed", self._main_context_handoff, "WARNING")
+        elif event_type == "subagent_requested":
+            self._set_subagent_state("STARTING", "Delegation requested")
+        elif event_type == "subagent_completed":
+            self._set_subagent_state("COMPLETED", "Delegation returned to the main agent")
 
     def _upsert_activity(self, item: dict[str, Any]) -> None:
         event_id = str(item.get("id") or time.time_ns())
@@ -1365,9 +1750,7 @@ class CodingAgentApp(App[None]):
             selected_row = visible_ids.index(self._selected_activity_id)
             table.move_cursor(row=selected_row, column=0, scroll=True)
             selected = self._activity_items[self._selected_activity_id]
-            self.query_one("#activity-detail", Static).update(
-                self._render_activity_detail(selected)
-            )
+            self._show_activity_detail(selected)
 
     def _render_activity_detail(self, item: dict[str, Any]) -> str:
         def render(value: Any) -> str:
@@ -1404,15 +1787,17 @@ class CodingAgentApp(App[None]):
         self._activity_follow_latest = bool(
             self._activity_order and event_id == self._activity_order[-1]
         )
-        self.query_one("#activity-detail", Static).update(
-            self._render_activity_detail(record)
-        )
+        self._show_activity_detail(record)
 
     def _handle_agent_event(self, agent_name: str, event: AgentEvent) -> None:
         data = dict(event.data or {})
         if event.type == "tool_call_started":
             name = str(data.get("name", "tool"))
             call_id = str(data.get("call_id") or f"{agent_name}-{time.time_ns()}")
+            self.call_from_thread(
+                self._upsert_tool_call, call_id, agent_name, name, "RUNNING",
+                arguments=data.get("arguments")
+            )
             self.call_from_thread(self._upsert_activity, {
                 "id": call_id,
                 "time": time.strftime("%H:%M:%S"),
@@ -1426,6 +1811,12 @@ class CodingAgentApp(App[None]):
         elif event.type == "tool_call_completed":
             name = str(data.get("name", "tool"))
             call_id = str(data.get("call_id") or "")
+            self.call_from_thread(
+                self._upsert_tool_call, call_id, agent_name, name,
+                "DONE" if data.get("success", False) else "FAILED",
+                arguments=data.get("arguments"), result=data.get("result"),
+                error=data.get("error"), duration_ms=data.get("duration_ms"),
+            )
             self.call_from_thread(self._upsert_activity, {
                 "id": call_id,
                 "time": time.strftime("%H:%M:%S"),
@@ -1441,8 +1832,39 @@ class CodingAgentApp(App[None]):
             self.call_from_thread(self._set_stream_status, "Task completed", "DONE")
 
     def _set_stream_status(self, message: str, kind: str = "INFO") -> None:
-        self.query_one("#stream-status", Static).update(message)
+        self._stream_status_base = message
+        self._stream_active = kind in {
+            "THINKING", "TOOL", "CONTEXT", "REVIEW", "APPROVAL",
+            "AUTO", "RESPONSE", "SUBAGENT",
+        }
+        status_text = message
+        if self._active_tool_call_id:
+            started = self._tool_call_started_at.get(self._active_tool_call_id)
+            if started is not None:
+                status_text = f"{message} · {max(0.0, time.monotonic() - started):.1f}s"
+        self.query_one("#stream-status", Static).update(status_text)
         self.query_one("#stream-kind", Static).update(kind)
+        marker = self.query_one("#stream-marker", Static)
+        if not self._stream_active:
+            marker.update("·")
+            marker.styles.color = "#64748b"
+
+    def _tick_activity_marker(self) -> None:
+        if not self._stream_active:
+            return
+        self._pulse_phase = not self._pulse_phase
+        marker = self.query_one("#stream-marker", Static)
+        marker.update("●" if self._pulse_phase else "·")
+        marker.styles.color = "#67c5dc" if self._pulse_phase else "#315d73"
+        message = self._stream_status_base
+        if self._active_tool_call_id:
+            started = self._tool_call_started_at.get(self._active_tool_call_id)
+            if started is not None:
+                elapsed = max(0.0, time.monotonic() - started)
+                message = f"{message} · {elapsed:.1f}s"
+                if elapsed >= 5:
+                    message += " · still running"
+        self.query_one("#stream-status", Static).update(message)
 
     def _append_reasoning(self, chunk: str) -> None:
         self._current_reasoning += chunk
@@ -1463,6 +1885,7 @@ class CodingAgentApp(App[None]):
             tools=definitions,
             tool_choice="auto" if definitions else None,
             max_output_tokens=settings["max_output_tokens"],
+            max_tool_call_tokens=settings["max_tool_call_tokens"],
             context_limit=settings["context_limit"],
             context_overflow=settings["context_overflow"],
             temperature=settings["temperature"],
@@ -1471,17 +1894,24 @@ class CodingAgentApp(App[None]):
         window = context.context_window or settings["context_limit"]
         prompt_tokens = context.prompt_tokens
         safety_margin = int(getattr(context, "safety_margin_tokens", 0) or 16)
+        effective_output_reserve = int(
+            getattr(context, "max_output_tokens", None)
+            or settings["max_tool_call_tokens"]
+            or settings["max_output_tokens"]
+        )
         remaining = context.remaining_tokens
         if remaining is None and prompt_tokens is not None:
             remaining = max(
-                0,
-                window - prompt_tokens - settings["max_output_tokens"] - safety_margin,
+                0, window - prompt_tokens - effective_output_reserve - safety_margin
             )
         data = {
             "prompt_tokens": prompt_tokens,
             "context_window": window,
             "remaining_tokens": remaining,
-            "max_output_tokens": settings["max_output_tokens"],
+            "max_output_tokens": effective_output_reserve,
+            "max_tool_call_tokens": settings["max_tool_call_tokens"],
+            "reasoning_effort": settings["reasoning_effort"],
+            "reasoning_budget_tokens": getattr(context, "reasoning_budget_tokens", None),
             "safety_margin_tokens": safety_margin,
             "configured_context_limit": settings["context_limit"],
             "fits": context.fits,
@@ -1491,7 +1921,7 @@ class CodingAgentApp(App[None]):
         if context.fits is False and settings["context_overflow"] == "reject":
             raise ValueError(
                 f"Prompt requires {prompt_tokens} prompt tokens plus "
-                f"{settings['max_output_tokens']} output tokens, exceeding the "
+                f"{effective_output_reserve} reserved output/tool/reasoning tokens, exceeding the "
                 f"{window}-token context limit. Increase the context limit/output "
                 "budget or select context overflow='truncate'."
             )
@@ -1545,7 +1975,8 @@ class CodingAgentApp(App[None]):
             "#overflow-policy",
             "#execution-mode",
             "#approval-mode",
-            "#reasoning",
+            "#reasoning-effort",
+            "#max-tool-call",
             "#allow-shell",
         ):
             self.query_one(selector).disabled = True
@@ -1580,7 +2011,8 @@ class CodingAgentApp(App[None]):
             "#overflow-policy",
             "#execution-mode",
             "#approval-mode",
-            "#reasoning",
+            "#reasoning-effort",
+            "#max-tool-call",
             "#allow-shell",
         ):
             self.query_one(selector).disabled = False
@@ -1598,12 +2030,16 @@ class CodingAgentApp(App[None]):
 
     def _set_subagent_state(self, state: str, details: str) -> None:
         self.query_one("#subagent-state", Static).update(f"Subagent: {state}")
-        self.query_one("#subagent-preview", Static).update(details)
+        self.query_one("#subagent-task", Static).update(details)
+
+    def _set_subagent_task(self, task: str) -> None:
+        self.query_one("#subagent-task", Static).update(task)
 
     def _set_subagent_preview(self, text: str) -> None:
-        self.query_one("#subagent-preview", Static).update(
-            text or "Subagent is working…"
-        )
+        from rich.text import Text
+        log = self.query_one("#subagent-preview", RichLog)
+        log.clear()
+        log.write(Text(text or "Subagent is working…", style="#b7c1ce"))
 
     def _log_tool(self, agent_name: str, name: str, arguments: str) -> None:
         self._write_log(f"{agent_name} TOOL → {name} {arguments[:1500]}", "#fcd34d")
@@ -1722,6 +2158,7 @@ class CodingAgentApp(App[None]):
                 effective_prompt,
                 trace=True,
                 max_output_tokens=settings["max_output_tokens"],
+                max_tool_call_tokens=settings["max_tool_call_tokens"],
                 context_limit=settings["context_limit"],
                 context_overflow=settings["context_overflow"],
                 temperature=settings["temperature"],
@@ -1965,6 +2402,35 @@ class CodingAgentApp(App[None]):
         ]
         self.query_one("#runtime-details", Static).update("\n".join(runtime_lines))
 
+        reasoning_support = self._find_nested(
+            status_map, ("supports_reasoning", "reasoning_supported", "reasoning")
+        )
+        if isinstance(reasoning_support, str):
+            normalized_reasoning = reasoning_support.strip().casefold()
+            if normalized_reasoning in {"true", "yes", "1", "supported", "available"}:
+                reasoning_support = True
+            elif normalized_reasoning in {"false", "no", "0", "unsupported", "unavailable"}:
+                reasoning_support = False
+            else:
+                reasoning_support = None
+        reasoning_select = self.query_one("#reasoning-effort", Select)
+        reasoning_description = self.query_one("#reasoning-description", Static)
+        if reasoning_support is False:
+            reasoning_select.disabled = True
+            reasoning_description.update(
+                "This model protocol does not advertise native reasoning support; the setting is disabled."
+            )
+        elif reasoning_support is True:
+            reasoning_select.disabled = False
+            reasoning_description.update(
+                "Runtime reports native reasoning support. Effort maps to a per-request token allowance."
+            )
+        else:
+            reasoning_select.disabled = False
+            reasoning_description.update(
+                "Runtime has not reported reasoning capability explicitly; unsupported protocols safely ignore the hint."
+            )
+
         rss = self._find_nested(memory_map, ("VmRSS", "rss_bytes", "resident_bytes"))
         peak = self._find_nested(memory_map, ("VmHWM", "peak_rss_bytes", "peak_resident_bytes"))
         gpu_used = self._find_nested(memory_map, ("used_mb", "gpu_used_mb"))
@@ -2011,7 +2477,25 @@ class CodingAgentApp(App[None]):
         if command == "/clear":
             if self.main_agent is not None:
                 self.main_agent.reset()
+                try:
+                    self.main_agent.initialize()
+                    context = self.main_agent.create_runtime_context()
+                    self._record_context_handoff("MAIN CONTEXT RESET", {
+                        "context_id": context.id,
+                        "context": context.status(),
+                        "message_count": len(self.main_agent.messages),
+                    }, "DONE")
+                except Exception as exc:
+                    self._write_log(
+                        f"Fresh Runtime context could not be created: {type(exc).__name__}: {exc}",
+                        "#fbbf24",
+                    )
             self.query_one("#conversation", RichLog).clear()
+            self._clear_tool_call_cards()
+            self._activity_items.clear()
+            self._activity_order.clear()
+            self.query_one("#activity-events", DataTable).clear(columns=False)
+            self._show_activity_detail({"event": "Activity cleared", "state": "INFO"})
             self.query_one("#live-output", Static).update(
                 "Local main-agent history cleared."
             )
@@ -2073,16 +2557,20 @@ class CodingAgentApp(App[None]):
             return True
         if command == "/reasoning":
             value = args.strip().lower()
-            switch = self.query_one("#reasoning", Switch)
+            select = self.query_one("#reasoning-effort", Select)
+            levels = ["auto", "none", "low", "medium", "high"]
             if value in {"on", "true", "1"}:
-                switch.value = True
+                value = "medium"
             elif value in {"off", "false", "0"}:
-                switch.value = False
+                value = "none"
+            if value in levels:
+                select.value = value
+            elif not value:
+                select.value = levels[(levels.index(str(select.value)) + 1) % len(levels)]
             else:
-                switch.value = not switch.value
-            self._write_log(
-                f"Reasoning effort: {'on' if switch.value else 'none'}", "#c4b5fd"
-            )
+                self._write_log("Usage: /reasoning [auto|none|low|medium|high]", "#fca5a5")
+                return True
+            self._write_log(f"Reasoning effort: {select.value}", "#c4b5fd")
             return True
         return False
 

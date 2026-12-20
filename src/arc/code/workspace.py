@@ -35,7 +35,21 @@ def resolve_workspace_path(workspace: Path, raw_path: str) -> Path:
     if not raw_path or "\x00" in raw_path:
         raise ValueError("A non-empty, valid workspace-relative path is required")
     root = workspace.expanduser().resolve()
-    supplied = Path(raw_path).expanduser()
+    supplied_text = str(raw_path).strip()
+    # Agent-visible shell commands run inside bubblewrap, where the host
+    # workspace is mounted at /workspace. Accept that guest path in file APIs
+    # too, then resolve it against the real host workspace root.
+    if supplied_text == "/workspace":
+        supplied_text = "."
+    elif supplied_text.startswith("/workspace/"):
+        supplied_text = supplied_text[len("/workspace/"):]
+    supplied = Path(supplied_text).expanduser()
+    if supplied.is_absolute():
+        absolute = supplied.resolve(strict=False)
+        try:
+            supplied = absolute.relative_to(root)
+        except ValueError as exc:
+            raise ValueError("Path escapes the selected workspace") from exc
     candidate = (root / supplied).resolve(strict=False)
     try:
         candidate.relative_to(root)

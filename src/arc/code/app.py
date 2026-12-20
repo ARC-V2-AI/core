@@ -1389,214 +1389,29 @@ class ApprovalScreen(ModalScreen[bool]):
         return labels.get(name, f"Running {name}")
 
     def _trace_callback(self, agent_name: str, event: AgentEvent) -> None:
-        """Low-payload live progress callback; detailed traces arrive via stream events."""
+        """Handle lightweight request/context progress; tool UI uses one event source."""
         event_type = event.type
         if event_type == "agent_started":
-            self.call_from_thread(self._set_stream_status, "Thinking · preparing the request", "THINKING")
-            self.call_from_thread(self._upsert_activity, {
-                "id": f"agent-start-{agent_name}-{event.timestamp}",
-                "time": time.strftime("%H:%M:%S"),
-                "event": f"{agent_name.title()} started",
-                "tool": "agent_started",
-                "state": "RUNNING",
-                "arguments": {},
-                "result": None,
-                "agent": agent_name,
-            })
+            self.call_from_thread(self._set_stream_status, "Thinking", "THINKING")
         elif event_type == "runtime_request_submitted":
-            request_id = str(event.data.get("request_id") or time.time_ns())
-            self.call_from_thread(self._set_stream_status, "Thinking · waiting for the first token", "THINKING")
-            self.call_from_thread(self._upsert_activity, {
-                "id": f"request-{request_id}",
-                "time": time.strftime("%H:%M:%S"),
-                "event": "Request submitted · waiting",
-                "tool": "runtime_request",
-                "state": "WAITING",
-                "arguments": {"request_id": request_id},
-                "result": None,
-                "agent": agent_name,
-            })
+            self.call_from_thread(self._set_stream_status, "Waiting for model", "THINKING")
         elif event_type == "context_compaction_started":
-            prompt_tokens = event.data.get("prompt_tokens")
-            context_window = event.data.get("context_window")
-            details = {
-                "prompt_tokens": prompt_tokens,
-                "context_window": context_window,
-                "retained_turns": event.data.get("retained_turns"),
-            }
-            self.call_from_thread(
-                self._set_stream_status,
-                "Compressing conversation history before the next request",
-                "CONTEXT",
-            )
-            self.call_from_thread(self._upsert_activity, {
-                "id": f"context-compact-start-{agent_name}-{event.timestamp}",
-                "time": time.strftime("%H:%M:%S"),
-                "event": "Compressing conversation history",
-                "tool": "context_compaction",
-                "state": "RUNNING",
-                "arguments": details,
-                "result": "The older transcript is being summarized before inference resumes.",
-                "agent": agent_name,
-            })
-        elif event_type == "context_compaction_summary_started":
-            self.call_from_thread(
-                self._set_stream_status,
-                "Summarizing earlier turns · preparing context",
-                "CONTEXT",
-            )
-            self.call_from_thread(self._upsert_activity, {
-                "id": f"context-summary-{agent_name}-{event.timestamp}",
-                "time": time.strftime("%H:%M:%S"),
-                "event": "Summarizing earlier turns",
-                "tool": "context_summary",
-                "state": "RUNNING",
-                "arguments": {"archived_messages": event.data.get("archived_messages")},
-                "result": "The summary is generated before the new coding request is sent.",
-                "agent": agent_name,
-            })
-        elif event_type == "context_compaction_fallback":
-            reason = str(event.data.get("reason") or "The model did not return a usable JSON summary.")
-            reason_type = str(event.data.get("reason_type") or "invalid_summary")
-            self.call_from_thread(
-                self._set_stream_status,
-                "Using a deterministic context summary · continuing",
-                "FALLBACK",
-            )
-            self.call_from_thread(self._upsert_activity, {
-                "id": f"context-fallback-{agent_name}-{event.timestamp}",
-                "time": time.strftime("%H:%M:%S"),
-                "event": "Fallback context summary",
-                "tool": "context_summary",
-                "state": "WARNING",
-                "arguments": {"reason_type": reason_type},
-                "result": reason,
-                "agent": agent_name,
-            })
+            self.call_from_thread(self._set_stream_status, "Preparing context", "CONTEXT")
         elif event_type == "context_compaction_completed":
-            source = str(event.data.get("summary_source") or "model")
-            self.call_from_thread(
-                self._set_stream_status,
-                "Context ready · continuing with your task",
-                "CONTEXT",
-            )
-            self.call_from_thread(self._upsert_activity, {
-                "id": f"context-complete-{agent_name}-{event.timestamp}",
-                "time": time.strftime("%H:%M:%S"),
-                "event": "Context compression complete",
-                "tool": "context_compaction",
-                "state": "DONE",
-                "arguments": {
-                    "archived_messages": event.data.get("archived_messages"),
-                    "retained_messages": event.data.get("retained_messages"),
-                    "summary_source": source,
-                },
-                "result": "The coding request can now proceed.",
-                "agent": agent_name,
-            })
+            self.call_from_thread(self._set_stream_status, "Context ready", "CONTEXT")
         elif event_type == "context_compaction_failed":
             message = str(event.data.get("message") or "Context compaction failed.")
-            self.call_from_thread(
-                self._set_stream_status,
-                "Context compression failed · inspect event details",
-                "ERROR",
-            )
-            self.call_from_thread(self._upsert_activity, {
-                "id": f"context-failed-{agent_name}-{event.timestamp}",
-                "time": time.strftime("%H:%M:%S"),
-                "event": "Context compression failed",
-                "tool": "context_compaction",
-                "state": "FAILED",
-                "arguments": {"error_type": event.data.get("error_type")},
-                "result": message,
-                "agent": agent_name,
-            })
+            self.call_from_thread(self._set_stream_status, message[:240], "ERROR")
         elif event_type == "tool_call_incomplete":
-            self.call_from_thread(self._set_stream_status, "Incomplete tool call · not executed · recovering", "WARNING")
-            self.call_from_thread(self._upsert_activity, {
-                "id": f"incomplete-tool-{agent_name}-{event.timestamp}",
-                "time": time.strftime("%H:%M:%S"),
-                "event": "Incomplete tool call · not executed",
-                "tool": "tool_call_incomplete",
-                "state": "WARNING",
-                "arguments": dict(event.data or {}),
-                "result": "The partial tool call was discarded and must not be executed.",
-                "agent": agent_name,
-            })
+            self.call_from_thread(self._set_stream_status, "Incomplete tool call · recovering", "WARNING")
         elif event_type == "tool_call_recovery_started":
-            self.call_from_thread(self._set_stream_status, "Repairing incomplete tool call · retrying", "RECOVERY")
-            self.call_from_thread(self._upsert_activity, {
-                "id": f"tool-recovery-{agent_name}-{event.timestamp}",
-                "time": time.strftime("%H:%M:%S"),
-                "event": "Recovering incomplete tool call",
-                "tool": "tool_call_recovery",
-                "state": "RUNNING",
-                "arguments": dict(event.data or {}),
-                "result": "The Agent is requesting a fresh complete response.",
-                "agent": agent_name,
-            })
+            self.call_from_thread(self._set_stream_status, "Repairing incomplete tool call", "RECOVERY")
         elif event_type == "agent_completed":
-            self.call_from_thread(self._upsert_activity, {
-                "id": f"agent-complete-{agent_name}-{event.timestamp}",
-                "time": time.strftime("%H:%M:%S"),
-                "event": f"{agent_name.title()} returned · verifying result",
-                "tool": "agent_completed",
-                "state": "VERIFY",
-                "arguments": {},
-                "result": None,
-                "agent": agent_name,
-            })
-            self.call_from_thread(self._set_stream_status, "Verifying final result", "VERIFY")
+            self.call_from_thread(self._set_stream_status, "Verifying result", "VERIFY")
         elif event_type.startswith("subagent_"):
             self.call_from_thread(
                 self._handle_subagent_sdk_event, event_type, dict(event.data or {})
             )
-            return
-        # Tool lifecycle cards are rendered only from the streamed AgentEvent
-        # path (_handle_agent_event). The separate SDK callback intentionally
-        # handles request/context progress only, preventing duplicate cards.
-        
-    def _upsert_tool_call(            name = str(event.data.get("name", "tool"))
-            call_id = str(event.data.get("call_id") or f"{agent_name}-{time.time_ns()}")
-            label = self._tool_activity_label(name)
-            self.call_from_thread(self._upsert_tool_call, call_id, agent_name, name, "RUNNING")
-            item = {
-                "id": call_id,
-                "time": time.strftime("%H:%M:%S"),
-                "event": label,
-                "tool": name,
-                "state": "RUNNING",
-                "duration_ms": None,
-                "agent": agent_name,
-            }
-            self.call_from_thread(self._upsert_activity, item)
-            self.call_from_thread(self._set_stream_status, label, "TOOL")
-            self.call_from_thread(self._set_agent_state, agent_name, f"TOOL · {name}")
-        elif event_type == "tool_call_completed":
-            call_id = str(event.data.get("call_id") or "")
-            name = str(event.data.get("name", "tool"))
-            success = bool(event.data.get("success", False))
-            duration = float(event.data.get("duration_ms", 0.0))
-            self.call_from_thread(
-                self._upsert_tool_call, call_id, agent_name, name,
-                "DONE" if success else "FAILED", duration_ms=duration
-            )
-            item = {
-                "id": call_id,
-                "time": time.strftime("%H:%M:%S"),
-                "event": self._tool_activity_label(name),
-                "tool": name,
-                "state": "DONE" if success else "FAILED",
-                "duration_ms": duration,
-                "agent": agent_name,
-            }
-            self.call_from_thread(self._upsert_activity, item)
-            self.call_from_thread(
-                self._set_stream_status,
-                f"{name} · {'completed' if success else 'failed'}",
-                "TOOL",
-            )
-            self.call_from_thread(self._set_agent_state, agent_name, "RUNNING")
 
     def _upsert_tool_call(
         self,
@@ -1610,7 +1425,7 @@ class ApprovalScreen(ModalScreen[bool]):
         error: Any = None,
         duration_ms: float | None = None,
     ) -> None:
-        """Create/update an expandable tool card and a concise transcript marker."""
+        """Create or update the single inline expandable card for a tool call."""
         call_id = str(call_id or f"{agent_name}-{time.time_ns()}")
         current = self._tool_call_widgets.get(call_id)
         started = self._tool_call_started_at.setdefault(call_id, time.monotonic())

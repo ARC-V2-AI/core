@@ -2545,6 +2545,8 @@ class CodingAgentApp(App[None]):
         prompt = self.query_one("#prompt", TextArea)
         existing = prompt.text.rstrip()
         prompt.text = f"{existing}\n{transcript}" if existing else transcript
+        lines = prompt.text.splitlines() or [""]
+        prompt.move_cursor((len(lines) - 1, len(lines[-1])))
         prompt.focus()
         self._set_stream_status("Transcription ready · edit or send", "DONE")
 

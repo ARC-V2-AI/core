@@ -1012,6 +1012,11 @@ class CodingAgentApp(App[None]):
             "#plan-mode",
         ):
             self.query_one(selector).disabled = False
+        # Shell access remains unavailable while plan mode is active, including
+        # after a turn re-enables the other settings controls.
+        self.query_one("#allow-shell", Switch).disabled = self.query_one(
+            "#plan-mode", Switch
+        ).value
         self.query_one("#prompt", TextArea).focus()
         self._set_agent_state("MAIN", "IDLE")
         self._update_history_count()

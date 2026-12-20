@@ -125,3 +125,4 @@ def test_generation_settings_use_constrained_controls_and_visible_switch_rows() 
     assert 'id="shell-state"' in source
     assert 'id="plan-state"' in source
     assert "def on_switch_changed" in source
+    assert 'self.query_one("#allow-shell", Switch).disabled = self.query_one(' in source

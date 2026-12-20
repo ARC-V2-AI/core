@@ -166,7 +166,7 @@ class ApprovalScreen(ModalScreen[bool]):
             yield Static(self.title_text, id="approval-title")
             yield Static(self.detail_text, id="approval-detail", markup=False)
             if self.warning_text:
-                yield Static(self.warning, id="approval-warning", markup=False)
+                yield Static(self.warning_text, id="approval-warning", markup=False)
             with Horizontal(id="approval-buttons"):
                 yield Button("Deny", id="deny", variant="error")
                 yield Button("Approve once", id="approve", variant="success")

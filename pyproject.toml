@@ -10,6 +10,8 @@ readme = "README.md"
 requires-python = ">=3.11"
 
 dependencies = [
+    "arc-v2-inference-client @ git+https://github.com/ARC-V2-AI/inference-client.git",
+    "textual>=1.0.0",
     "arc-v2-service-runner @ git+https://github.com/ARC-V2-AI/service-runner.git",
     "arc-v2-util",
     "cyclopts>=4.22.5",

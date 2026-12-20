@@ -225,14 +225,34 @@ The `info` command displays the service ID, name, version, package, module, desc
 
 ### Coding Agent
 
-Launch the interactive terminal coding agent in the current project or a selected workspace:
+Launch the chat-first terminal coding agent in the current project or a selected workspace:
 
 ```bash
 arc code
 arc code ~/Projects/my-project
 ```
 
-ARC Code streams responses and shows each tool call as an expandable card with bounded arguments, result/error and duration. A chronological activity table remains available with a scrollable event-detail view. The status line uses a subtle pulsing phase marker and elapsed time for long-running tools rather than a spinner. Subagents show their task, separate output, context budget, tool-call budget, parent KV snapshot size, child-context release, and whether the parent was restored or reconstructed. The UI exposes request-level reasoning effort (auto/none/low/medium/high) and a per-request tool-call budget. Build, Plan and Work-only modes support manual approval, read-only subagent review or a guarded no-prompt policy. Shell access is opt-in and is never sandboxed by the UI.
+ARC Code uses the Inference Client SDK directly. The default **Auto · sandbox** mode edits only the selected workspace and runs shell/process tools in the SDK Bubblewrap sandbox. Routine file operations and ordinary commands do not trigger a model-based approval round-trip. Workspace path checks and sensitive-file protections remain active.
+
+The compact interface keeps the conversation and collapsible tool calls together. It asks whether to resume the previous saved session or start a new one. Use the composer to attach a workspace path; the SDK routes supported images, video, audio and documents through the Runtime file-processing pipeline.
+
+Tool strategy can be switched between:
+- **Native tools** — the model calls registered tools directly.
+- **Programmatic tools** — the model generates a Python tool program; the SDK validates it through Runtime and executes only registered tools.
+
+The coding tools include file read/write/edit, Git inspection, Bubblewrap shell and process management, plus localhost browser screenshots. Browser support is optional:
+
+```bash
+uv sync --extra browser
+uv run playwright install chromium
+```
+
+Network access inside the sandbox is off by default. The **Network** switch explicitly shares the host network for package downloads or local preview servers. Keep it off unless the task needs it.
+
+Execution modes:
+- **Auto · sandbox** edits the workspace without routine prompts and uses the SDK OS sandbox for shell/process execution.
+- **Ask before actions** asks before file writes and unsandboxed shell commands.
+- **Plan** is read-only.
 
 ARC Code requires the `inference-runtime` and `memory` services. On first launch it offers to install missing services through ARC Forge. Install them manually with `arc install inference-runtime` and `arc install memory`.
 
@@ -333,21 +353,3 @@ See [`LICENSE`](./LICENSE) for the full license text.
 **ARC V2 Core**  
 *The operating core of ARC V2.*
 
-
-### ARC Code modes and activity
-
-ARC Code includes three execution modes:
-
-- **Build** — interactive coding with the configured approval policy.
-- **Plan** — read-only inspection and planning.
-- **Work-only** — bounded unattended work. Proposed file changes are reviewed by a read-only subagent; automatic shell execution is limited to static Git inspection and non-mutating Ruff checks.
-
-The activity panel records agent and tool lifecycle events. Select a row to inspect bounded tool arguments, results, errors, and duration. Model reasoning is displayed separately from the final response.
-
-Approval policies:
-
-- **Manual** asks before each file write and shell command.
-- **Subagent review** asks a read-only subagent to inspect proposed file changes. Shell commands outside the unattended allowlist still require manual approval in Build mode.
-- **No approval** removes write prompts, but workspace confinement, sensitive-file checks, binary-file restrictions, size limits, and the unattended shell allowlist remain active.
-
-Automatic subagent review is a quality check, not a security sandbox or a guarantee that a change is safe. Interactive shell commands still run with the current user's operating-system permissions.

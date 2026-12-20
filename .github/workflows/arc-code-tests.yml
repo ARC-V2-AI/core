@@ -1,0 +1,43 @@
+name: ARC Code tests
+
+on:
+  pull_request:
+    paths:
+      - "src/arc/code/**"
+      - "tests/test_code_*.py"
+      - "pyproject.toml"
+      - "uv.lock"
+      - ".github/workflows/arc-code-tests.yml"
+  push:
+    branches: [main]
+    paths:
+      - "src/arc/code/**"
+      - "tests/test_code_*.py"
+      - "pyproject.toml"
+      - "uv.lock"
+      - ".github/workflows/arc-code-tests.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: arc-code-tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+      - name: Install project dependencies
+        run: uv sync --no-dev
+      - name: Validate ARC Code modules
+        run: uv run --no-sync python -m compileall -q src/arc/code
+      - name: Run ARC Code regression tests
+        run: uv run --no-sync python -m pytest -q tests/test_code_*.py

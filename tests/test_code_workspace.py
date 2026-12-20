@@ -111,3 +111,17 @@ def test_http_readiness_reports_timeout_and_last_error() -> None:
 def test_arc_code_app_is_valid_python_source() -> None:
     app_path = Path(__file__).parents[1] / "src" / "arc" / "code" / "app.py"
     ast.parse(app_path.read_text(encoding="utf-8"), filename=str(app_path))
+
+
+
+def test_generation_settings_use_constrained_controls_and_visible_switch_rows() -> None:
+    app_path = Path(__file__).parents[1] / "src" / "arc" / "code" / "app.py"
+    source = app_path.read_text(encoding="utf-8")
+    assert 'id="overflow-policy"' in source
+    assert "Select(" in source
+    assert "allow_blank=False" in source
+    assert 'classes="setting-toggle"' in source
+    assert 'id="reasoning-state"' in source
+    assert 'id="shell-state"' in source
+    assert 'id="plan-state"' in source
+    assert "def on_switch_changed" in source

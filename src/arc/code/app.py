@@ -537,6 +537,7 @@ class CodingAgentApp(App[None]):
         self.set_interval(0.7, self._tick_activity_marker)
         self.refresh_runtime_worker()
         self._write_log(f"Workspace: {self.workspace}", "#94a3b8")
+        self.preflight_sandbox_worker()
 
     def _write_session_marker(self) -> None:
         try:
@@ -764,6 +765,28 @@ class CodingAgentApp(App[None]):
         else:
             text = "Ask mode · approve file writes and shell commands individually."
         self.query_one("#approval-description", Static).update(text)
+
+    @work(thread=True, exclusive=True, group="sandbox")
+    def preflight_sandbox_worker(self) -> None:
+        """Check the selected sandbox configuration before the first shell call."""
+        settings = self._current_settings or {}
+        if settings.get("execution_mode") != "work" or not settings.get("allow_shell", True):
+            return
+        try:
+            sandbox = self._get_workspace_sandbox()
+            status = sandbox.status()
+            network = status.get("network", "disabled")
+            self.call_from_thread(
+                self._write_log,
+                f"Sandbox ready · network {network}",
+                "#86efac",
+            )
+        except Exception as exc:
+            self.call_from_thread(
+                self._write_log,
+                f"Sandbox unavailable · {type(exc).__name__}: {exc}",
+                "#fca5a5",
+            )
 
     def _get_workspace_sandbox(self):
         """Return a reusable SDK sandbox using the selected network policy."""

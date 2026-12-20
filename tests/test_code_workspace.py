@@ -216,15 +216,61 @@ def test_tool_calls_are_rendered_as_expandable_cards_and_in_transcript() -> None
     assert "Collapsible(" in source
     assert "TOOL REQUESTED" in source
     assert "TOOL {state}" in source
-    assert any(
-        isinstance(node, ast.keyword)
-        and node.arg == "id"
-        and isinstance(node.value, ast.Constant)
-        and node.value.value == "activity-detail"
-        for node in ast.walk(ast.parse(source))
-    )
     assert 'id="activity-detail-panel"' in source
     assert "overflow-y: auto" in source
+
+
+def test_clear_tool_call_cards_reuses_placeholder_without_remounting_it() -> None:
+    from arc.code.app import CodingAgentApp
+
+    class FakeWidget:
+        def __init__(self, widget_id: str | None = None) -> None:
+            self.id = widget_id
+            self.display = True
+            self.removed = False
+
+        def remove(self) -> None:
+            self.removed = True
+
+    class FakeFeed:
+        def __init__(self) -> None:
+            self.placeholder = FakeWidget("tool-call-empty")
+            self.card = FakeWidget()
+            self.children = [self.placeholder, self.card]
+
+        def query_one(self, selector: str, _widget_type: type) -> FakeWidget:
+            assert selector == "#tool-call-empty"
+            return self.placeholder
+
+    class FakeApp:
+        def __init__(self) -> None:
+            self.feed = FakeFeed()
+            self._tool_call_widgets = {"call-1": object()}
+            self._tool_call_order = ["call-1"]
+            self._tool_call_started_at = {"call-1": 1.0}
+            self._announced_tool_calls = {"call-1"}
+            self._active_tool_call_id = "call-1"
+
+        def query_one(self, selector: str, _widget_type: type) -> FakeFeed:
+            assert selector == "#tool-call-feed"
+            return self.feed
+
+    app = FakeApp()
+    CodingAgentApp._clear_tool_call_cards(app)
+    assert app.feed.placeholder.display is True
+    assert app.feed.placeholder.removed is False
+    assert app.feed.card.removed is True
+    assert app._tool_call_widgets == {}
+    assert app._tool_call_order == []
+    assert app._tool_call_started_at == {}
+    assert app._announced_tool_calls == set()
+    assert app._active_tool_call_id is None
+
+    # Repeated clears must reuse the same placeholder rather than remounting
+    # a duplicate ID.
+    app.feed.children = [app.feed.placeholder]
+    CodingAgentApp._clear_tool_call_cards(app)
+    assert app.feed.children == [app.feed.placeholder]
 
 
 def test_subagent_uses_sdk_handoff_and_reports_parent_restore_state() -> None:

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import ast
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -376,12 +377,14 @@ def test_attachment_picker_accepts_dropped_paths_and_external_files(tmp_path: Pa
     workspace.mkdir()
     external.parent.mkdir()
     external.write_text("attachment", encoding="utf-8")
+    relative_file = workspace / "notes.txt"
+    relative_file.write_text("workspace attachment", encoding="utf-8")
     app = SimpleNamespace(workspace=workspace)
 
     assert CodingAgentApp._resolve_attachment_path(app, str(external)) == external.resolve()
     file_uri = external.as_uri()
     assert CodingAgentApp._resolve_attachment_path(app, file_uri) == external.resolve()
-    assert CodingAgentApp._resolve_attachment_path(app, "notes.txt") == (workspace / "notes.txt").resolve()
+    assert CodingAgentApp._resolve_attachment_path(app, "notes.txt") == relative_file.resolve()
 
 
 def test_attachment_dialog_supports_path_drop_and_native_picker() -> None:

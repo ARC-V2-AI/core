@@ -46,6 +46,7 @@ from textual.widgets import (
 )
 
 from arc_v2_inference_client import AgentEvent, InferenceClient, StreamEvent, tool
+from arc.code.completion import completion_blocker
 from arc.code.workspace import (
     DOCUMENT_SUFFIXES, IGNORED_DIRS, TEXT_SUFFIXES, atomic_write_text,
     is_sensitive_path, resolve_workspace_path, unified_file_diff,
@@ -1833,8 +1834,32 @@ class CodingAgentApp(App[None]):
                 "duration_ms": data.get("duration_ms"),
                 "agent": agent_name,
             })
+        elif event.type == "tool_call_incomplete":
+            self.call_from_thread(self._set_stream_status, "Incomplete tool call · not executed · recovering", "WARNING")
+            self.call_from_thread(self._upsert_activity, {
+                "id": f"incomplete-tool-{agent_name}-{event.timestamp}",
+                "time": time.strftime("%H:%M:%S"),
+                "event": "Incomplete tool call · not executed",
+                "tool": "tool_call_incomplete",
+                "state": "WARNING",
+                "arguments": data,
+                "result": "The partial tool call was discarded and must not be executed.",
+                "agent": agent_name,
+            })
+        elif event.type == "tool_call_recovery_started":
+            self.call_from_thread(self._set_stream_status, "Repairing incomplete tool call · retrying", "RECOVERY")
+            self.call_from_thread(self._upsert_activity, {
+                "id": f"tool-recovery-{agent_name}-{event.timestamp}",
+                "time": time.strftime("%H:%M:%S"),
+                "event": "Recovering incomplete tool call",
+                "tool": "tool_call_recovery",
+                "state": "RUNNING",
+                "arguments": data,
+                "result": "The Agent is requesting a fresh complete response.",
+                "agent": agent_name,
+            })
         elif event.type == "agent_completed":
-            self.call_from_thread(self._set_stream_status, "Task completed", "DONE")
+            self.call_from_thread(self._set_stream_status, "Checking final result", "VERIFY")
 
     def _set_stream_status(self, message: str, kind: str = "INFO") -> None:
         self._stream_status_base = message
@@ -2190,12 +2215,13 @@ class CodingAgentApp(App[None]):
                     self._capture_usage("MAIN", event)
                 elif isinstance(event, AgentEvent):
                     self._handle_agent_event("MAIN", event)
-            result = (
-                self.main_agent.last_result.text
-                if self.main_agent.last_result
-                else "".join(output).strip()
-            )
-            self.call_from_thread(self._end_turn, result)
+            last_result = self.main_agent.last_result
+            result = last_result.text if last_result is not None else "".join(output).strip()
+            blocker = completion_blocker(last_result)
+            if blocker:
+                self.call_from_thread(self._end_turn, result, blocker)
+            else:
+                self.call_from_thread(self._end_turn, result)
         except Exception as exc:
             self.call_from_thread(self._end_turn, "", str(exc))
         finally:

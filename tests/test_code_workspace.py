@@ -28,6 +28,22 @@ def test_resolve_workspace_path_accepts_nested_paths(tmp_path: Path) -> None:
     assert target == (tmp_path / "src/arc/main.py").resolve()
 
 
+def test_resolve_workspace_path_maps_bubblewrap_guest_paths_to_host_workspace(tmp_path: Path) -> None:
+    target = resolve_workspace_path(tmp_path, "/workspace/phone-promo/index.html")
+    assert target == (tmp_path / "phone-promo/index.html").resolve()
+
+
+def test_resolve_workspace_path_accepts_absolute_path_inside_workspace(tmp_path: Path) -> None:
+    host_path = tmp_path / "src" / "main.py"
+    assert resolve_workspace_path(tmp_path, str(host_path)) == host_path.resolve()
+
+
+def test_resolve_workspace_path_rejects_absolute_host_path_outside_workspace(tmp_path: Path) -> None:
+    outside = tmp_path.parent / "outside.txt"
+    with pytest.raises(ValueError, match="escapes"):
+        resolve_workspace_path(tmp_path, str(outside))
+
+
 def test_resolve_workspace_path_rejects_traversal(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="escapes"):
         resolve_workspace_path(tmp_path, "../outside.txt")
@@ -158,7 +174,7 @@ def test_activity_detail_is_bounded_and_expandable() -> None:
     assert "MAX_EVENT_DETAIL_CHARS" in source
     assert "tool_call_started" in source
     assert "tool_call_completed" in source
-    assert "MODEL REASONING" in source
+    assert 'title="Model reasoning"' in source
     assert "Request submitted · waiting" in source
     assert "Thinking · waiting for the first token" in source
     assert "agent_started" in source
@@ -173,13 +189,13 @@ def test_activity_detail_is_bounded_and_expandable() -> None:
     )
 
 
-def test_unattended_work_mode_requires_subagent_review() -> None:
+def test_auto_mode_uses_sandbox_and_skips_routine_subagent_approval() -> None:
     app_path = Path(__file__).parents[1] / "src" / "arc" / "code" / "app.py"
     source = app_path.read_text(encoding="utf-8")
-    assert 'if execution_mode == "work":' in source
-    assert 'approval_mode = "review"' in source
-    assert "def _review_with_subagent" in source
-    assert "When uncertain, REJECT." in source
+    assert 'approval_mode = "none" if execution_mode == "work"' in source
+    assert "self._review_with_subagent(" not in source.split("def run_command", 1)[1].split("def start_process", 1)[0]
+    assert "The OS sandbox is the enforcement boundary" in source
+    assert "self._get_workspace_sandbox()" in source
 
 
 def test_activity_payloads_are_serialized_and_truncated_before_storage() -> None:
@@ -207,17 +223,19 @@ def test_context_compaction_lifecycle_events_are_visible_in_activity_feed() -> N
     assert "Using a deterministic context summary · continuing" in source
 
 
-def test_tool_calls_are_rendered_as_expandable_cards_and_in_transcript() -> None:
+def test_tool_calls_render_once_as_expandable_cards_inside_chat() -> None:
     app_path = Path(__file__).parents[1] / "src" / "arc" / "code" / "app.py"
     source = app_path.read_text(encoding="utf-8")
+    assert 'id="chat-scroll"' in source
     assert 'id="tool-calls-panel"' in source
     assert 'id="tool-call-feed"' in source
     assert "def _upsert_tool_call" in source
     assert "Collapsible(" in source
-    assert "TOOL REQUESTED" in source
-    assert "TOOL {state}" in source
-    assert 'id="activity-detail-panel"' in source
-    assert "overflow-y: auto" in source
+    assert "TOOL REQUESTED" not in source
+    assert 'f"{agent_name} · TOOL {state}' not in source
+    callback = source.split("def _trace_callback", 1)[1].split("def _upsert_tool_call", 1)[0]
+    assert 'event_type == "tool_call_started"' not in callback
+    assert 'event_type == "tool_call_completed"' not in callback
 
 
 def test_clear_tool_call_cards_reuses_placeholder_without_remounting_it() -> None:
@@ -303,3 +321,33 @@ def test_activity_marker_shows_real_elapsed_tool_time_without_spinner() -> None:
     assert "def _tick_activity_marker" in source
     assert "time.monotonic() - started" in source
     assert "still running" in source
+
+
+
+def test_core_exposes_native_and_programmatic_tool_modes_and_multimodal_attachment() -> None:
+    app_path = Path(__file__).parents[1] / "src" / "arc" / "code" / "app.py"
+    source = app_path.read_text(encoding="utf-8")
+    assert 'id="tool-strategy"' in source
+    assert '("Programmatic tools", "programmatic")' in source
+    assert "self.main_agent.run_python(" in source
+    assert 'id="attachment-path"' in source
+    assert "self.client.files.read(" in source
+    assert "browser_screenshot" in source
+    assert "localhost/127.0.0.1/::1" in source
+
+
+def test_core_asks_before_resuming_previous_session_and_supports_new_session() -> None:
+    app_path = Path(__file__).parents[1] / "src" / "arc" / "code" / "app.py"
+    source = app_path.read_text(encoding="utf-8")
+    assert "SessionChoiceScreen" in source
+    assert "Resume" in source
+    assert "New session" in source
+    assert "def _start_new_session" in source
+
+
+def test_workspace_and_browser_defaults_are_local_and_network_is_opt_in() -> None:
+    app_path = Path(__file__).parents[1] / "src" / "arc" / "code" / "app.py"
+    source = app_path.read_text(encoding="utf-8")
+    assert 'value=False, id="share-network"' in source
+    assert 'factory(self.workspace, share_network=True)' in source
+    assert "parsed.hostname not in {\"localhost\", \"127.0.0.1\", \"::1\"}" in source

@@ -5,7 +5,11 @@ from pathlib import Path
 
 import pytest
 
-from arc.code.launcher import CodeStartupError, _wait_for_http_endpoints, missing_required_services
+from arc.code.launcher import (
+    CodeStartupError,
+    _wait_for_http_endpoints,
+    missing_required_services,
+)
 from arc.code.workspace import (
     atomic_write_text,
     is_sensitive_path,
@@ -113,22 +117,22 @@ def test_arc_code_app_is_valid_python_source() -> None:
     ast.parse(app_path.read_text(encoding="utf-8"), filename=str(app_path))
 
 
-
-def test_generation_settings_use_constrained_controls_and_visible_switch_rows() -> None:
+def test_generation_settings_use_request_level_reasoning_and_tool_budgets() -> None:
     app_path = Path(__file__).parents[1] / "src" / "arc" / "code" / "app.py"
     source = app_path.read_text(encoding="utf-8")
     assert 'id="overflow-policy"' in source
-    assert "Select(" in source
-    assert "allow_blank=False" in source
-    assert 'classes="setting-toggle"' in source
-    assert 'id="reasoning-state"' in source
+    assert 'id="reasoning-effort"' in source
+    assert 'id="max-tool-call"' in source
+    assert all(
+        f'"{level}"' in source for level in ("auto", "none", "low", "medium", "high")
+    )
     assert 'id="shell-state"' in source
     assert 'id="execution-mode"' in source
     assert 'id="approval-mode"' in source
-    assert "def on_switch_changed" in source
+    assert 'max_tool_call_tokens=settings["max_tool_call_tokens"]' in source
+    assert 'reasoning_effort=settings["reasoning_effort"]' in source
     assert "def on_select_changed" in source
     assert "def _update_approval_description" in source
-
 
 
 def test_unattended_command_policy_allows_only_non_mutating_inspection() -> None:
@@ -163,7 +167,10 @@ def test_activity_detail_is_bounded_and_expandable() -> None:
     assert "_activity_follow_latest" in source
     assert "table.move_cursor(row=selected_row, column=0, scroll=True)" in source
     assert "terminal_states" in source
-    assert 'if existing_state in terminal_states and incoming_state == "RUNNING":' in source
+    assert (
+        'if existing_state in terminal_states and incoming_state == "RUNNING":'
+        in source
+    )
 
 
 def test_unattended_work_mode_requires_subagent_review() -> None:
@@ -175,17 +182,17 @@ def test_unattended_work_mode_requires_subagent_review() -> None:
     assert "When uncertain, REJECT." in source
 
 
-
 def test_activity_payloads_are_serialized_and_truncated_before_storage() -> None:
-    from arc.code.app import _bounded_activity_value
+    from arc.code.app import MAX_EVENT_DETAIL_CHARS, _bounded_activity_value
 
     assert '"path": "src/main.py"' in _bounded_activity_value({"path": "src/main.py"})
-    payload = _bounded_activity_value("x" * 5_000)
-    assert payload is not None
-    assert len(payload) < 2_500
-    assert payload.endswith("[truncated]")
-    assert _bounded_activity_value(None) is None
 
+    payload = _bounded_activity_value("x" * (MAX_EVENT_DETAIL_CHARS + 1_000))
+
+    assert payload is not None
+    assert payload.endswith("[truncated]")
+    assert len(payload) == MAX_EVENT_DETAIL_CHARS + len("\n… [truncated]")
+    assert _bounded_activity_value(None) is None
 
 
 def test_context_compaction_lifecycle_events_are_visible_in_activity_feed() -> None:
@@ -198,3 +205,55 @@ def test_context_compaction_lifecycle_events_are_visible_in_activity_feed() -> N
     assert '"context_compaction_failed"' in source
     assert "Compressing conversation history before the next request" in source
     assert "Using a deterministic context summary · continuing" in source
+
+
+def test_tool_calls_are_rendered_as_expandable_cards_and_in_transcript() -> None:
+    app_path = Path(__file__).parents[1] / "src" / "arc" / "code" / "app.py"
+    source = app_path.read_text(encoding="utf-8")
+    assert 'id="tool-calls-panel"' in source
+    assert 'id="tool-call-feed"' in source
+    assert "def _upsert_tool_call" in source
+    assert "Collapsible(" in source
+    assert "TOOL REQUESTED" in source
+    assert "TOOL {state}" in source
+    assert any(
+        isinstance(node, ast.keyword)
+        and node.arg == "id"
+        and isinstance(node.value, ast.Constant)
+        and node.value.value == "activity-detail"
+        for node in ast.walk(ast.parse(source))
+    )
+    assert 'id="activity-detail-panel"' in source
+    assert "overflow-y: auto" in source
+
+
+def test_subagent_uses_sdk_handoff_and_reports_parent_restore_state() -> None:
+    app_path = Path(__file__).parents[1] / "src" / "arc" / "code" / "app.py"
+    source = app_path.read_text(encoding="utf-8")
+    assert "self.main_agent.run_subagent(" in source
+    assert "runtime_handoff" in source
+    assert "snapshot_bytes" in source
+    assert "parent_resume" in source
+    assert "reconstructed" in source
+    assert "def _handle_subagent_sdk_event" in source
+    assert 'id="subagent-context-panel"' in source
+
+
+def test_clear_releases_and_recreates_the_retained_runtime_context() -> None:
+    app_path = Path(__file__).parents[1] / "src" / "arc" / "code" / "app.py"
+    source = app_path.read_text(encoding="utf-8")
+    clear_start = source.index('if command == "/clear":')
+    clear_block = source[
+        clear_start : source.index('if command == "/status":', clear_start)
+    ]
+    assert "self.main_agent.reset()" in clear_block
+    assert "self.main_agent.initialize()" in clear_block
+    assert "self.main_agent.create_runtime_context()" in clear_block
+
+
+def test_activity_marker_shows_real_elapsed_tool_time_without_spinner() -> None:
+    app_path = Path(__file__).parents[1] / "src" / "arc" / "code" / "app.py"
+    source = app_path.read_text(encoding="utf-8")
+    assert "def _tick_activity_marker" in source
+    assert "time.monotonic() - started" in source
+    assert "still running" in source

@@ -474,7 +474,8 @@ class CodingAgentApp(App[None]):
         activity_table.cursor_type = "row"
         activity_table.zebra_stripes = True
         self.client = InferenceClient(self.url, timeout=180)
-        self.main_agent = self._create_main_agent()
+        self._current_settings = self._settings()
+        self.main_agent = self._create_main_agent(self._current_settings)
         try:
             self.main_agent.open_session(self.session_id)
             self._write_log(f"Resumed workspace session {self.session_id}.", "#94a3b8")
@@ -485,7 +486,24 @@ class CodingAgentApp(App[None]):
             self.main_agent.initialize()
         except Exception as exc:
             self._write_log(f"Memory initialization warning: {exc}", "#fbbf24")
-        self._current_settings = self._settings()
+        try:
+            context = self.main_agent.create_runtime_context()
+            context_status = context.status()
+            self._record_context_handoff("MAIN CONTEXT CREATED", {
+                "context_id": context.id,
+                "context": context_status,
+                "message_count": len(self.main_agent.messages),
+            }, "DONE")
+            self._write_log(
+                f"Runtime context attached · {context.id} · {len(self.main_agent.messages)} messages seeded.",
+                "#86efac",
+            )
+        except Exception as exc:
+            self._write_log(
+                f"Retained Runtime context unavailable; using stateless requests: {type(exc).__name__}: {exc}",
+                "#fbbf24",
+            )
+        self.set_interval(0.7, self._tick_activity_marker)
         self.query_one("#prompt", TextArea).focus()
         self.refresh_runtime_worker()
         self._write_log(f"Workspace: {self.workspace}", "#94a3b8")
@@ -500,6 +518,12 @@ class CodingAgentApp(App[None]):
                 self.main_agent.save(title=f"ARC Code · {self.workspace.name}")
             except Exception:
                 pass
+            context = getattr(self.main_agent, "runtime_context", None)
+            if context is not None and not context.released:
+                try:
+                    context.release()
+                except Exception:
+                    pass
         if self.client is not None:
             self.client.close()
 
@@ -1032,6 +1056,7 @@ class CodingAgentApp(App[None]):
                 task,
                 trace=True,
                 max_output_tokens=settings["max_output_tokens"],
+                max_tool_call_tokens=settings["max_tool_call_tokens"],
                 context_limit=settings["context_limit"],
                 context_overflow=settings["context_overflow"],
                 temperature=settings["temperature"],
@@ -1522,6 +1547,7 @@ class CodingAgentApp(App[None]):
             tools=definitions,
             tool_choice="auto" if definitions else None,
             max_output_tokens=settings["max_output_tokens"],
+            max_tool_call_tokens=settings["max_tool_call_tokens"],
             context_limit=settings["context_limit"],
             context_overflow=settings["context_overflow"],
             temperature=settings["temperature"],
@@ -1530,17 +1556,24 @@ class CodingAgentApp(App[None]):
         window = context.context_window or settings["context_limit"]
         prompt_tokens = context.prompt_tokens
         safety_margin = int(getattr(context, "safety_margin_tokens", 0) or 16)
+        effective_output_reserve = int(
+            getattr(context, "max_output_tokens", None)
+            or settings["max_tool_call_tokens"]
+            or settings["max_output_tokens"]
+        )
         remaining = context.remaining_tokens
         if remaining is None and prompt_tokens is not None:
             remaining = max(
-                0,
-                window - prompt_tokens - settings["max_output_tokens"] - safety_margin,
+                0, window - prompt_tokens - effective_output_reserve - safety_margin
             )
         data = {
             "prompt_tokens": prompt_tokens,
             "context_window": window,
             "remaining_tokens": remaining,
-            "max_output_tokens": settings["max_output_tokens"],
+            "max_output_tokens": effective_output_reserve,
+            "max_tool_call_tokens": settings["max_tool_call_tokens"],
+            "reasoning_effort": settings["reasoning_effort"],
+            "reasoning_budget_tokens": getattr(context, "reasoning_budget_tokens", None),
             "safety_margin_tokens": safety_margin,
             "configured_context_limit": settings["context_limit"],
             "fits": context.fits,
@@ -1550,7 +1583,7 @@ class CodingAgentApp(App[None]):
         if context.fits is False and settings["context_overflow"] == "reject":
             raise ValueError(
                 f"Prompt requires {prompt_tokens} prompt tokens plus "
-                f"{settings['max_output_tokens']} output tokens, exceeding the "
+                f"{effective_output_reserve} reserved output/tool/reasoning tokens, exceeding the "
                 f"{window}-token context limit. Increase the context limit/output "
                 "budget or select context overflow='truncate'."
             )
@@ -1604,7 +1637,7 @@ class CodingAgentApp(App[None]):
             "#overflow-policy",
             "#execution-mode",
             "#approval-mode",
-            "#reasoning",
+            "#reasoning-effort",
             "#allow-shell",
         ):
             self.query_one(selector).disabled = True
@@ -1639,7 +1672,7 @@ class CodingAgentApp(App[None]):
             "#overflow-policy",
             "#execution-mode",
             "#approval-mode",
-            "#reasoning",
+            "#reasoning-effort",
             "#allow-shell",
         ):
             self.query_one(selector).disabled = False
@@ -1781,6 +1814,7 @@ class CodingAgentApp(App[None]):
                 effective_prompt,
                 trace=True,
                 max_output_tokens=settings["max_output_tokens"],
+                max_tool_call_tokens=settings["max_tool_call_tokens"],
                 context_limit=settings["context_limit"],
                 context_overflow=settings["context_overflow"],
                 temperature=settings["temperature"],
@@ -2070,7 +2104,25 @@ class CodingAgentApp(App[None]):
         if command == "/clear":
             if self.main_agent is not None:
                 self.main_agent.reset()
+                try:
+                    self.main_agent.initialize()
+                    context = self.main_agent.create_runtime_context()
+                    self._record_context_handoff("MAIN CONTEXT RESET", {
+                        "context_id": context.id,
+                        "context": context.status(),
+                        "message_count": len(self.main_agent.messages),
+                    }, "DONE")
+                except Exception as exc:
+                    self._write_log(
+                        f"Fresh Runtime context could not be created: {type(exc).__name__}: {exc}",
+                        "#fbbf24",
+                    )
             self.query_one("#conversation", RichLog).clear()
+            self._clear_tool_call_cards()
+            self._activity_items.clear()
+            self._activity_order.clear()
+            self.query_one("#activity-events", DataTable).clear(columns=False)
+            self._show_activity_detail({"event": "Activity cleared", "state": "INFO"})
             self.query_one("#live-output", Static).update(
                 "Local main-agent history cleared."
             )
@@ -2132,16 +2184,20 @@ class CodingAgentApp(App[None]):
             return True
         if command == "/reasoning":
             value = args.strip().lower()
-            switch = self.query_one("#reasoning", Switch)
+            select = self.query_one("#reasoning-effort", Select)
+            levels = ["auto", "none", "low", "medium", "high"]
             if value in {"on", "true", "1"}:
-                switch.value = True
+                value = "medium"
             elif value in {"off", "false", "0"}:
-                switch.value = False
+                value = "none"
+            if value in levels:
+                select.value = value
+            elif not value:
+                select.value = levels[(levels.index(str(select.value)) + 1) % len(levels)]
             else:
-                switch.value = not switch.value
-            self._write_log(
-                f"Reasoning effort: {'on' if switch.value else 'none'}", "#c4b5fd"
-            )
+                self._write_log("Usage: /reasoning [auto|none|low|medium|high]", "#fca5a5")
+                return True
+            self._write_log(f"Reasoning effort: {select.value}", "#c4b5fd")
             return True
         return False
 

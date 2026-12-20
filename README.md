@@ -232,7 +232,7 @@ arc code
 arc code ~/Projects/my-project
 ```
 
-ARC Code streams responses, separates model reasoning from final output, and records tool lifecycle events in a selectable activity inspector. It displays context and token usage, summarizes process/GPU resources, reads source files and supported PDF/Office/image/audio/video documents through Inference Runtime, and delegates bounded tasks to subagents. Build, Plan and Work-only modes support manual approval, read-only subagent review or a guarded no-prompt policy. Shell access is opt-in and is never sandboxed by the UI.
+ARC Code streams responses, renders individual expandable tool-call cards with arguments/results, and keeps a separate chronological event inspector with scrollable details. It shows context compaction and Runtime KV handoff lifecycle, process/GPU resources, context/token usage, and request-level reasoning effort (auto/none/low/medium/high). Subagents use bounded tool budgets and report parent suspend/restore and child release results. Build, Plan and Work-only modes support manual approval, read-only subagent review or a guarded no-prompt policy. Shell access is opt-in and is never sandboxed by the UI.
 
 ARC Code requires the `inference-runtime` and `memory` services. On first launch it offers to install missing services through ARC Forge. Install them manually with `arc install inference-runtime` and `arc install memory`.
 

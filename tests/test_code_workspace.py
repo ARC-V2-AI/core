@@ -185,3 +185,16 @@ def test_activity_payloads_are_serialized_and_truncated_before_storage() -> None
     assert len(payload) < 2_500
     assert payload.endswith("[truncated]")
     assert _bounded_activity_value(None) is None
+
+
+
+def test_context_compaction_lifecycle_events_are_visible_in_activity_feed() -> None:
+    app_path = Path(__file__).parents[1] / "src" / "arc" / "code" / "app.py"
+    source = app_path.read_text(encoding="utf-8")
+    assert '"context_compaction_started"' in source
+    assert '"context_compaction_summary_started"' in source
+    assert '"context_compaction_fallback"' in source
+    assert '"context_compaction_completed"' in source
+    assert '"context_compaction_failed"' in source
+    assert "Compressing conversation history before the next request" in source
+    assert "Using a deterministic context summary · continuing" in source

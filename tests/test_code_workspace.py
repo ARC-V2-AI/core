@@ -1,0 +1,65 @@
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from arc.code.launcher import missing_required_services
+from arc.code.workspace import (
+    atomic_write_text,
+    is_sensitive_path,
+    resolve_workspace_path,
+    unified_file_diff,
+)
+
+
+def test_missing_required_services_reports_only_missing() -> None:
+    assert missing_required_services({"memory"}) == ["inference-runtime"]
+    assert missing_required_services({"memory", "inference-runtime"}) == []
+
+
+def test_resolve_workspace_path_accepts_nested_paths(tmp_path: Path) -> None:
+    target = resolve_workspace_path(tmp_path, "src/arc/main.py")
+    assert target == (tmp_path / "src/arc/main.py").resolve()
+
+
+def test_resolve_workspace_path_rejects_traversal(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="escapes"):
+        resolve_workspace_path(tmp_path, "../outside.txt")
+
+
+def test_resolve_workspace_path_rejects_symlink_escape(tmp_path: Path) -> None:
+    outside = tmp_path.parent / f"{tmp_path.name}-outside"
+    outside.mkdir()
+    link = tmp_path / "outside-link"
+    try:
+        link.symlink_to(outside, target_is_directory=True)
+    except OSError:
+        pytest.skip("symlinks are unavailable on this filesystem")
+    with pytest.raises(ValueError, match="escapes"):
+        resolve_workspace_path(tmp_path, "outside-link/file.txt")
+
+
+def test_sensitive_paths_are_detected() -> None:
+    assert is_sensitive_path(Path(".env"))
+    assert is_sensitive_path(Path("certs/private.pem"))
+    assert is_sensitive_path(Path(".ssh/id_ed25519"))
+    assert not is_sensitive_path(Path(".env.example"))
+    assert not is_sensitive_path(Path("src/main.py"))
+
+
+def test_unified_diff_and_atomic_write(tmp_path: Path) -> None:
+    target = tmp_path / "main.py"
+    target.write_text("print('old')\n", encoding="utf-8")
+    diff = unified_file_diff("main.py", "print('old')\n", "print('new')\n")
+    assert "-print('old')" in diff
+    assert "+print('new')" in diff
+
+    atomic_write_text(target, "print('new')\n")
+    assert target.read_text(encoding="utf-8") == "print('new')\n"
+
+
+def test_new_file_diff_marks_creation() -> None:
+    diff = unified_file_diff("created.txt", None, "created\n")
+    assert "/dev/null" in diff
+    assert "+created" in diff

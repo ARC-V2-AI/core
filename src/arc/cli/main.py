@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import sys
+from pathlib import Path
 from importlib.metadata import version as package_version
 
 import cyclopts
@@ -491,6 +492,18 @@ def status() -> None:
         )
 
     console.print(table)
+
+
+@app.command
+def code(
+    workspace: Path = Path.cwd(),
+    *,
+    yes: bool = False,
+) -> None:
+    """Launch the ARC Code terminal coding agent in a workspace."""
+    from arc.code.cli import run
+
+    run(workspace, yes=yes)
 
 
 if __name__ == "__main__":

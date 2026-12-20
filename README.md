@@ -223,6 +223,19 @@ arc info <service-id>
 
 The `info` command displays the service ID, name, version, package, module, description, restart configuration, health configuration, and dependencies.
 
+### Coding Agent
+
+Launch the interactive terminal coding agent in the current project or a selected workspace:
+
+```bash
+arc code
+arc code ~/Projects/my-project
+```
+
+ARC Code streams responses, displays context-window and token usage, reads source files and supported PDF/Office/image/audio/video documents through Inference Runtime, and delegates bounded read-only tasks to subagents. File edits show a unified diff and require approval; shell access is opt-in and every command requires approval.
+
+ARC Code requires the `inference-runtime` and `memory` services. On first launch it offers to install missing services through ARC Forge. Install them manually with `arc install inference-runtime` and `arc install memory`.
+
 ---
 
 ## Service Runtime

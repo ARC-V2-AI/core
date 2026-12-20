@@ -30,7 +30,7 @@ def test_workspace_sandbox_is_created_once_and_reused(tmp_path: Path):
 def test_work_mode_sandbox_factory_fails_closed_when_sdk_is_old(tmp_path: Path):
     app = SimpleNamespace(client=object(), workspace=tmp_path, _sandbox=None)
 
-    with pytest.raises(RuntimeError, match="Bubblewrap sandbox API"):
+    with pytest.raises(RuntimeError, match="OS sandbox API"):
         CodingAgentApp._get_workspace_sandbox(app)
 
 

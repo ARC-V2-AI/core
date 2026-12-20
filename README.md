@@ -234,7 +234,11 @@ arc code ~/Projects/my-project
 
 ARC Code uses the Inference Client SDK directly. The default **Auto · sandbox** mode edits only the selected workspace and runs shell/process tools in the SDK Bubblewrap sandbox. Routine file operations and ordinary commands do not trigger a model-based approval round-trip. Workspace path checks and sensitive-file protections remain active.
 
-The compact interface keeps the conversation and collapsible tool calls together. It asks whether to resume the previous saved session or start a new one. Use the composer to attach a workspace path; the SDK routes supported images, video, audio and documents through the Runtime file-processing pipeline.
+The compact interface keeps the conversation and collapsible tool calls together. It asks whether to resume the previous saved session or start a new one. Assistant responses are rendered as Markdown, including readable code blocks.
+
+Use **Attach file** to open the attachment picker. You can paste a path, drop a file onto the path field, or use the native Linux file chooser when `zenity` or `kdialog` is installed. Absolute paths outside the workspace are allowed for reading attachments; shell and file-write tools remain confined to the selected workspace.
+
+Use **Record voice** to start microphone capture and **Stop** to transcribe with the Runtime's local Moonshine STT provider. The transcript is inserted into the normal prompt field and is not sent automatically, so you can edit it, add context, or delete it before sending. This is separate from attaching an audio file for general multimodal analysis.
 
 Tool strategy can be switched between:
 - **Native tools** — the model calls registered tools directly.

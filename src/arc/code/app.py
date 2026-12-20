@@ -23,12 +23,13 @@ import json
 import os
 import shutil
 import signal
+import shlex
 import subprocess
 import time
 import uuid
 from concurrent.futures import Future
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 from typing import Any
 
 from textual import work
@@ -216,6 +217,88 @@ class SessionChoiceScreen(ModalScreen[str]):
         self.dismiss("new")
 
 
+class AttachmentScreen(ModalScreen[str | None]):
+    """Small path-first attachment picker; terminal file drops paste their paths."""
+
+    BINDINGS = [("escape", "cancel", "Cancel")]
+    CSS = """
+    AttachmentScreen { align: center middle; background: $background 80%; }
+    #attachment-box { width: 82; max-width: 94%; height: auto;
+                      padding: 1 2; border: thick $accent; background: $surface; }
+    #attachment-title { text-style: bold; color: $text; margin-bottom: 1; }
+    #attachment-help { color: $text-muted; height: auto; margin-bottom: 1; }
+    #attachment-actions { height: 3; align-horizontal: right; margin-top: 1; }
+    #attachment-actions Button { margin-left: 1; }
+    """
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="attachment-box"):
+            yield Static("Add an attachment", id="attachment-title")
+            yield Static(
+                "Drop a file from your desktop into this path field, paste a path, or use Browse.",
+                id="attachment-help",
+                markup=False,
+            )
+            yield Input(
+                placeholder="/path/to/file  (relative paths use the current workspace)",
+                id="attachment-path",
+            )
+            with Horizontal(id="attachment-actions"):
+                yield Button("Browse…", id="attachment-browse")
+                yield Button("Cancel", id="attachment-cancel")
+                yield Button("Attach", id="attachment-confirm", variant="primary")
+
+    def on_mount(self) -> None:
+        self.query_one("#attachment-path", Input).focus()
+
+    def on_input_submitted(self, event: Input.Submitted) -> None:
+        if event.input.id == "attachment-path":
+            value = event.value.strip()
+            self.dismiss(value or None)
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        if event.button.id == "attachment-confirm":
+            value = self.query_one("#attachment-path", Input).value.strip()
+            self.dismiss(value or None)
+        elif event.button.id == "attachment-cancel":
+            self.dismiss(None)
+        elif event.button.id == "attachment-browse":
+            self._browse_file()
+
+    def _browse_file(self) -> None:
+        candidates = [
+            ("zenity", ["zenity", "--file-selection", "--title=Add attachment"]),
+            ("kdialog", ["kdialog", "--getopenfilename", str(Path.home()), "All files (*)"]),
+        ]
+        for executable, command in candidates:
+            if shutil.which(executable) is None:
+                continue
+            try:
+                result = subprocess.run(
+                    command,
+                    capture_output=True,
+                    text=True,
+                    timeout=120,
+                    check=False,
+                )
+            except (OSError, subprocess.TimeoutExpired) as exc:
+                self.query_one("#attachment-help", Static).update(
+                    f"File chooser failed: {exc}. Paste or drop a path into the field."
+                )
+                return
+            if result.returncode == 0 and result.stdout.strip():
+                self.query_one("#attachment-path", Input).value = result.stdout.strip()
+                return
+            if result.returncode == 1:
+                return
+        self.query_one("#attachment-help", Static).update(
+            "No zenity or kdialog file chooser was found. Drop a file into the field or paste its path."
+        )
+
+    def action_cancel(self) -> None:
+        self.dismiss(None)
+
+
 class CodingAgentApp(App[None]):
     TITLE = "ARC Code"
     SUB_TITLE = "Local coding agent"
@@ -252,8 +335,7 @@ class CodingAgentApp(App[None]):
     #stream-kind, #live-output, #reasoning-panel, #activity-panel, #side-pane { display: none; }
     #composer { height: auto; min-height: 9; max-height: 14; margin-top: 1; }
     #attachment-row { height: 3; min-height: 3; }
-    #attachment-path { width: 1fr; height: 3; }
-    #attach-file { width: 12; height: 3; margin-left: 1; }
+    #attach-file { width: 14; height: 3; margin-right: 1; }
     #record-voice { width: 16; height: 3; margin-left: 1; }
     #prompt { height: 5; min-height: 3; border: round #475569; }
     #buttons { height: 3; margin-top: 1; align-vertical: middle; }
@@ -375,11 +457,7 @@ class CodingAgentApp(App[None]):
                         yield RichLog(id="activity-detail", wrap=True, markup=False, highlight=False)
             with Vertical(id="composer"):
                 with Horizontal(id="attachment-row"):
-                    yield Input(
-                        placeholder="Attach workspace file · code, image, video, audio or document",
-                        id="attachment-path",
-                    )
-                    yield Button("Attach", id="attach-file")
+                    yield Button("Attach file", id="attach-file")
                     yield Button("Record voice", id="record-voice")
                 yield TextArea("", id="prompt", show_line_numbers=False, soft_wrap=True)
                 with Horizontal(id="buttons"):
@@ -459,6 +537,7 @@ class CodingAgentApp(App[None]):
         self.set_interval(0.7, self._tick_activity_marker)
         self.refresh_runtime_worker()
         self._write_log(f"Workspace: {self.workspace}", "#94a3b8")
+        self.preflight_sandbox_worker()
 
     def _write_session_marker(self) -> None:
         try:
@@ -686,6 +765,28 @@ class CodingAgentApp(App[None]):
         else:
             text = "Ask mode · approve file writes and shell commands individually."
         self.query_one("#approval-description", Static).update(text)
+
+    @work(thread=True, exclusive=True, group="sandbox")
+    def preflight_sandbox_worker(self) -> None:
+        """Check the selected sandbox configuration before the first shell call."""
+        settings = self._current_settings or {}
+        if settings.get("execution_mode") != "work" or not settings.get("allow_shell", True):
+            return
+        try:
+            sandbox = self._get_workspace_sandbox()
+            status = sandbox.status()
+            network = status.get("network", "disabled")
+            self.call_from_thread(
+                self._write_log,
+                f"Sandbox ready · network {network}",
+                "#86efac",
+            )
+        except Exception as exc:
+            self.call_from_thread(
+                self._write_log,
+                f"Sandbox unavailable · {type(exc).__name__}: {exc}",
+                "#fca5a5",
+            )
 
     def _get_workspace_sandbox(self):
         """Return a reusable SDK sandbox using the selected network policy."""
@@ -1443,6 +1544,26 @@ class CodingAgentApp(App[None]):
     def _resolve_workspace_path(self, raw_path: str) -> Path:
         return resolve_workspace_path(self.workspace, raw_path)
 
+    def _resolve_attachment_path(self, raw_path: str) -> Path:
+        """Resolve a user-selected attachment independently of write confinement."""
+        value = str(raw_path).strip()
+        if not value:
+            raise ValueError("Choose a file or paste its path.")
+        if value.startswith("file://"):
+            parsed = urlparse(value)
+            value = unquote(parsed.path)
+        elif value[:1] in {"'", '"'}:
+            try:
+                parts = shlex.split(value)
+                if len(parts) == 1:
+                    value = parts[0]
+            except ValueError:
+                value = value.strip("'\\\"")
+        path = Path(value).expanduser()
+        if not path.is_absolute():
+            path = self.workspace / path
+        return path.resolve(strict=True)
+
     def _git_read(self, args: list[str]) -> dict[str, Any]:
         if not (self.workspace / ".git").exists():
             return {"ok": False, "message": "Workspace is not a Git repository."}
@@ -2062,12 +2183,15 @@ class CodingAgentApp(App[None]):
             self._set_stream_status("Writing response", "RESPONSE")
 
     def _end_turn(self, result: str, error: str | None = None) -> None:
+        from rich.markdown import Markdown
         from rich.text import Text
 
         log = self.query_one("#conversation", RichLog)
         if result:
             log.write(Text("ARC", style="bold #86efac"))
-            log.write(Text(result, style="#d1fae5"))
+            # Render final answers as Markdown so code blocks, headings, lists
+            # and tables are readable instead of dumping raw source text.
+            log.write(Markdown(result, code_theme="ansi_dark"))
         if error:
             label = "TASK NOT VERIFIED" if result else "REQUEST FAILED"
             log.write(Text(f"{label} · {error}", style="bold #fca5a5"))
@@ -2292,7 +2416,7 @@ class CodingAgentApp(App[None]):
     def _attach_file_worker(self, path: str) -> None:
         self._attachment_busy = True
         try:
-            target = self._resolve_workspace_path(path)
+            target = self._resolve_attachment_path(path)
             if is_sensitive_path(target):
                 raise ValueError("Credentials and private-key files cannot be attached.")
             if not target.is_file():
@@ -2307,9 +2431,12 @@ class CodingAgentApp(App[None]):
             kind = str(getattr(processed, "detected_kind", "file"))
             mime = str(getattr(processed, "mime_type", "unknown"))
             warnings = list(getattr(processed, "warnings", []) or [])
-            relative = str(target.relative_to(self.workspace))
+            try:
+                display_path = str(target.relative_to(self.workspace))
+            except ValueError:
+                display_path = str(target)
             block = (
-                f"\n[ATTACHED FILE: {relative} | kind={kind} | mime={mime}]\n"
+                f"\n[ATTACHED FILE: {display_path} | kind={kind} | mime={mime}]\n"
                 + (extracted[:16_000] if extracted else "Runtime processed the file but returned no text.")
                 + (f"\nWarnings: {'; '.join(map(str, warnings))}" if warnings else "")
                 + "\n[END ATTACHMENT]\n"
@@ -2317,15 +2444,8 @@ class CodingAgentApp(App[None]):
             self._pending_attachment_context = (
                 self._pending_attachment_context + block
             )[-24_000:]
-            # Voice recordings are temporary transport files; retain the
-            # extracted Runtime result in the conversation, not the WAV blob.
-            if target.name.startswith("voice-input-") and target.parent == (self.workspace / ".arc" / "recordings"):
-                target.unlink(missing_ok=True)
             self.call_from_thread(
-                self._write_log, f"Attached {relative} · {kind}", "#93c5fd"
-            )
-            self.call_from_thread(
-                lambda: setattr(self.query_one("#attachment-path", Input), "value", "")
+                self._write_log, f"Attached {target.name} · {kind}", "#93c5fd"
             )
         except Exception as exc:
             self.call_from_thread(
@@ -2339,7 +2459,12 @@ class CodingAgentApp(App[None]):
     def _toggle_voice_recording(self) -> None:
         process = self._voice_recording
         if process is not None and process.poll() is None:
+            self.query_one("#record-voice", Button).label = "Transcribing…"
+            self.query_one("#record-voice", Button).disabled = True
             self._stop_voice_recording_worker()
+            return
+        if self._attachment_busy:
+            self._write_log("Wait for the current attachment to finish first.", "#fbbf24")
             return
 
         recorder = shutil.which("arecord")
@@ -2377,10 +2502,11 @@ class CodingAgentApp(App[None]):
             self._write_log(f"Could not start microphone recording: {exc}", "#fca5a5")
             return
         self._voice_recording_path = path
+        self._attachment_busy = True
         button = self.query_one("#record-voice", Button)
-        button.label = "Stop recording"
+        button.label = "Stop"
         button.variant = "error"
-        self._write_log("Recording voice · press Stop recording when finished.", "#93c5fd")
+        self._write_log("Listening… press Stop to transcribe into the prompt.", "#93c5fd")
 
     @work(thread=True, exclusive=True, group="voice")
     def _stop_voice_recording_worker(self) -> None:
@@ -2403,22 +2529,55 @@ class CodingAgentApp(App[None]):
                     "#fca5a5",
                 )
                 return
-            relative = str(path.relative_to(self.workspace))
+            if self.client is None:
+                raise RuntimeError("Inference Client is not initialized.")
             self.call_from_thread(
-                self._write_log, "Voice captured · processing with ARC Runtime…", "#93c5fd"
+                self._set_stream_status, "Transcribing voice with local Moonshine STT", "THINKING"
             )
-            self.call_from_thread(self._attach_file_worker, relative)
+            transcription = self.client.audio.transcribe(path)
+            transcript = transcription.text.strip()
+            if not transcript:
+                self.call_from_thread(
+                    self._write_log,
+                    "No speech was recognized. Record again or attach an audio file manually.",
+                    "#fbbf24",
+                )
+                return
+            self.call_from_thread(self._insert_transcribed_text, transcript)
+            self.call_from_thread(
+                self._write_log,
+                f"Voice transcribed · {len(transcript)} characters · edit the prompt before sending.",
+                "#86efac",
+            )
         except Exception as exc:
             self.call_from_thread(
-                self._write_log, f"Could not finish voice recording: {exc}", "#fca5a5"
+                self._write_log,
+                f"Voice transcription failed: {type(exc).__name__}: {exc}",
+                "#fca5a5",
             )
         finally:
+            if path is not None:
+                try:
+                    path.unlink(missing_ok=True)
+                except OSError:
+                    pass
+            self._attachment_busy = False
             self.call_from_thread(self._reset_voice_record_button)
+
+    def _insert_transcribed_text(self, transcript: str) -> None:
+        prompt = self.query_one("#prompt", TextArea)
+        existing = prompt.text.rstrip()
+        prompt.text = f"{existing}\n{transcript}" if existing else transcript
+        lines = prompt.text.splitlines() or [""]
+        prompt.move_cursor((len(lines) - 1, len(lines[-1])))
+        prompt.focus()
+        self._set_stream_status("Transcription ready · edit or send", "DONE")
 
     def _reset_voice_record_button(self) -> None:
         button = self.query_one("#record-voice", Button)
         button.label = "Record voice"
         button.variant = "default"
+        button.disabled = False
 
     @work(thread=True, exclusive=True, group="agent")
     def _run_direct_subagent_worker(self, task: str) -> None:
@@ -2842,11 +3001,20 @@ class CodingAgentApp(App[None]):
     def action_refresh_runtime(self) -> None:
         self.refresh_runtime_worker()
 
+    def _on_attachment_selected(self, path: str | None) -> None:
+        if not path:
+            return
+        if self._attachment_busy:
+            self._write_log("Wait for the current attachment to finish first.", "#fbbf24")
+            return
+        self._attach_file_worker(path)
+
     def on_button_pressed(self, event: Button.Pressed) -> None:
         if event.button.id == "attach-file":
-            path = self.query_one("#attachment-path", Input).value.strip()
-            if path:
-                self._attach_file_worker(path)
+            if self._attachment_busy:
+                self._write_log("Wait for the current attachment to finish first.", "#fbbf24")
+                return
+            self.push_screen(AttachmentScreen(), callback=self._on_attachment_selected)
         elif event.button.id == "record-voice":
             self._toggle_voice_recording()
         elif event.button.id == "send":

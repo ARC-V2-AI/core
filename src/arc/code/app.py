@@ -55,7 +55,7 @@ DEFAULT_URL = os.getenv("ARC_RUNTIME_URL", "http://127.0.0.1:7842")
 MAX_READ_CHARS = 16_000
 MAX_TOOL_OUTPUT = 8_000
 MAX_ACTIVITY_ITEMS = 80
-MAX_EVENT_DETAIL_CHARS = 2_400
+MAX_EVENT_DETAIL_CHARS = 8_000
 DEFAULT_SUBAGENT_CONTEXT = 8_192
 
 
@@ -1949,6 +1949,7 @@ class CodingAgentApp(App[None]):
             "#execution-mode",
             "#approval-mode",
             "#reasoning-effort",
+            "#max-tool-call",
             "#allow-shell",
         ):
             self.query_one(selector).disabled = True
@@ -1984,6 +1985,7 @@ class CodingAgentApp(App[None]):
             "#execution-mode",
             "#approval-mode",
             "#reasoning-effort",
+            "#max-tool-call",
             "#allow-shell",
         ):
             self.query_one(selector).disabled = False

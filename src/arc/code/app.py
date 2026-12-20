@@ -2405,6 +2405,14 @@ class CodingAgentApp(App[None]):
         reasoning_support = self._find_nested(
             status_map, ("supports_reasoning", "reasoning_supported", "reasoning")
         )
+        if isinstance(reasoning_support, str):
+            normalized_reasoning = reasoning_support.strip().casefold()
+            if normalized_reasoning in {"true", "yes", "1", "supported", "available"}:
+                reasoning_support = True
+            elif normalized_reasoning in {"false", "no", "0", "unsupported", "unavailable"}:
+                reasoning_support = False
+            else:
+                reasoning_support = None
         reasoning_select = self.query_one("#reasoning-effort", Select)
         reasoning_description = self.query_one("#reasoning-description", Static)
         if reasoning_support is False:

@@ -40,4 +40,4 @@ jobs:
       - name: Validate ARC Code modules
         run: uv run --no-sync python -m compileall -q src/arc/code
       - name: Run ARC Code regression tests
-        run: uv run --no-sync python -m pytest -q tests/test_code_workspace.py tests/test_code_sandbox_integration.py
+        run: uv run --no-sync python -m pytest -q tests/test_code_*.py

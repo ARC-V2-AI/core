@@ -212,6 +212,9 @@ class ApprovalScreen(ModalScreen[bool]):
                 with Collapsible(title="Runtime context handoff", id="subagent-context-panel", collapsed=True):
                     yield Static("No context handoff has occurred.", id="subagent-context-details", markup=False)
             with Vertical(id="settings-panel"):
+                yield Static("TASK", id="prompt-mode-label")
+                yield Static("Auto mode", id="execution-mode-description")
+                yield Static("OFF", id="network-state")
                 yield Select([("Manual", "manual"), ("Subagent review", "review"), ("Auto", "none")],
                              value="none", id="approval-mode", allow_blank=False)
                 yield Static("Auto edits use workspace and secret guards; ask mode prompts.", id="approval-description")
@@ -497,13 +500,14 @@ class ApprovalScreen(ModalScreen[bool]):
         factory = getattr(self.client, "sandbox", None)
         if not callable(factory):
             raise RuntimeError("This inference-client version has no Bubblewrap sandbox API.")
-        try:
-            self._sandbox = factory(self.workspace, share_network=network)
-        except TypeError as exc:
-            if network:
+        if network:
+            try:
+                self._sandbox = factory(self.workspace, share_network=True)
+            except TypeError as exc:
                 raise RuntimeError(
                     "Update inference-client: this version does not support opt-in sandbox networking."
                 ) from exc
+        else:
             self._sandbox = factory(self.workspace)
         self._sandbox_network = network
         return self._sandbox
@@ -1342,7 +1346,9 @@ class ApprovalScreen(ModalScreen[bool]):
             "list_files": "Inspecting workspace",
             "read_file": "Reading file / media",
             "search_text": "Searching source",
-            "write_file": "Preparing file change",
+            "write_file": "Writing file",
+            "edit_file": "Editing file",
+            "browser_screenshot": "Capturing browser preview",
             "run_command": "Running shell command",
             "git_status": "Checking Git status",
             "git_diff": "Inspecting Git diff",
@@ -2303,7 +2309,7 @@ class ApprovalScreen(ModalScreen[bool]):
                 self._write_log, f"Attached {relative} · {kind}", "#93c5fd"
             )
             self.call_from_thread(
-                self.query_one("#attachment-path", Input).__setattr__, "value", ""
+                lambda: setattr(self.query_one("#attachment-path", Input), "value", "")
             )
         except Exception as exc:
             self.call_from_thread(
@@ -2583,39 +2589,49 @@ class ApprovalScreen(ModalScreen[bool]):
             "Memory metrics unavailable until runtime connects."
         )
 
+    def _start_new_session(self) -> None:
+        if self.main_agent is None:
+            return
+        try:
+            self.main_agent.save(title=f"ARC Code · {self.workspace.name}")
+        except Exception:
+            pass
+        try:
+            current_context = getattr(self.main_agent, "runtime_context", None)
+            if current_context is not None and not current_context.released:
+                current_context.release()
+        except Exception:
+            pass
+        self.main_agent.reset()
+        self.session_id = "arc-code-" + uuid.uuid4().hex[:20]
+        self.main_agent.session_id = self.session_id
+        self.main_agent.save(title=f"ARC Code · {self.workspace.name}")
+        try:
+            self.main_agent.initialize()
+            context = self.main_agent.create_runtime_context()
+            self._record_context_handoff("Runtime context ready", {
+                "context_id": context.id,
+                "context": context.status(),
+                "message_count": len(self.main_agent.messages),
+            }, "DONE")
+        except Exception as exc:
+            self._write_log(f"New session started; runtime context warning: {exc}", "#fbbf24")
+        self._write_session_marker()
+        self.query_one("#conversation", RichLog).clear()
+        self._clear_tool_call_cards()
+        self._activity_items.clear()
+        self._activity_order.clear()
+        self.query_one("#activity-events", DataTable).clear(columns=False)
+        self._show_activity_detail({"event": "New session", "state": "INFO"})
+        self._pending_attachment_context = ""
+        self._write_log(f"New session · {self.session_id}", "#86efac")
+        self._update_history_count()
+
     def _handle_command(self, prompt: str) -> bool:
         command, _, args = prompt.strip().partition(" ")
         command = command.lower()
-        if command == "/clear":
-            if self.main_agent is not None:
-                self.main_agent.reset()
-                try:
-                    self.main_agent.initialize()
-                    context = self.main_agent.create_runtime_context()
-                    self._record_context_handoff("MAIN CONTEXT RESET", {
-                        "context_id": context.id,
-                        "context": context.status(),
-                        "message_count": len(self.main_agent.messages),
-                    }, "DONE")
-                except Exception as exc:
-                    self._write_log(
-                        f"Fresh Runtime context could not be created: {type(exc).__name__}: {exc}",
-                        "#fbbf24",
-                    )
-            self.query_one("#conversation", RichLog).clear()
-            self._clear_tool_call_cards()
-            self._activity_items.clear()
-            self._activity_order.clear()
-            self.query_one("#activity-events", DataTable).clear(columns=False)
-            self._show_activity_detail({"event": "Activity cleared", "state": "INFO"})
-            self.query_one("#live-output", Static).update(
-                "Local main-agent history cleared."
-            )
-            self._update_history_count()
-            self._write_log(
-                "Main-agent transcript cleared. No server conversation existed.",
-                "#94a3b8",
-            )
+        if command in {"/clear", "/new"}:
+            self._start_new_session()
             return True
         if command == "/save":
             record = self.main_agent.save(title=f"ARC Code · {self.workspace.name}")
@@ -2652,7 +2668,7 @@ class ApprovalScreen(ModalScreen[bool]):
             return True
         if command == "/help":
             self._write_log(
-                "Commands: /clear · /status · /save · /compact · /plan · /build · /work · /delegate <task> · /help\nKeys: F2 send · F6 clear · F5 refresh · Ctrl+Q quit.",
+                "Commands: /new · /save · /compact · /plan · /delegate <task> · /help\nKeys: Enter send · F6 new session · Ctrl+Q quit.",
                 "#94a3b8",
             )
             return True

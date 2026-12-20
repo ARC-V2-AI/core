@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ast
 from pathlib import Path
 
 import pytest
@@ -105,3 +106,8 @@ def test_http_readiness_reports_timeout_and_last_error() -> None:
             sleep=sleep,
             monotonic=lambda: elapsed,
         )
+
+
+def test_arc_code_app_is_valid_python_source() -> None:
+    app_path = Path(__file__).parents[1] / "src" / "arc" / "code" / "app.py"
+    ast.parse(app_path.read_text(encoding="utf-8"), filename=str(app_path))

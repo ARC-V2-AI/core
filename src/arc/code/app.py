@@ -1179,13 +1179,24 @@ class CodingAgentApp(App[None]):
         suspend = handoff.get("parent_suspend") or {}
         resume = handoff.get("parent_resume") or {}
         child_release = handoff.get("child_release") or {}
+        child = handoff.get("child_context") or {}
+        snapshot = suspend.get("snapshot_available")
+        snapshot_state = (
+            "available" if snapshot is True
+            else "not available" if snapshot is False
+            else "not reported"
+        )
         lines = [
-            f"Parent context  {handoff.get('parent_context_available', 'unknown')}",
-            f"Host RAM snapshot  {'available' if suspend.get('snapshot_available') else 'not reported'}",
+            f"Parent context available  {handoff.get('parent_context_available', 'not reported')}",
+            f"Parent context ID  {suspend.get('context_id', handoff.get('parent_context_id', 'not reported'))}",
+            f"Host RAM snapshot  {snapshot_state}",
             f"Snapshot size  {CodingAgentApp._format_bytes(suspend.get('snapshot_bytes'))}",
+            f"Child context ID  {child.get('context_id', 'not reported')}",
+            f"Child context limit  {child.get('context_limit', handoff.get('context_limit', 'not reported'))} tokens",
+            f"Child tool-call budget  {child.get('max_tool_call_tokens', handoff.get('max_tool_call_tokens', 'not reported'))} tokens",
             f"Child context released  {child_release.get('released', 'not reported')}",
-            f"Parent restored  {resume.get('restored', 'not reported')}",
-            f"Parent reconstructed  {resume.get('reconstructed', 'not reported')}",
+            f"Parent restored from snapshot  {resume.get('restored', 'not reported')}",
+            f"Parent reconstructed from transcript  {resume.get('reconstructed', 'not reported')}",
         ]
         if handoff.get("parent_resume_error"):
             lines.append(f"Resume error  {handoff['parent_resume_error']}")
@@ -1660,6 +1671,21 @@ class CodingAgentApp(App[None]):
         elif "child_context_created" in event_type:
             self._main_context_handoff["child_context"] = data
             self._record_context_handoff("Child Runtime context created", self._main_context_handoff, "DONE")
+        elif event_type == "subagent_agent_started":
+            self._set_subagent_state("THINKING", "Subagent is preparing its first request")
+            self._set_stream_status("Subagent thinking · waiting for response", "SUBAGENT")
+        elif event_type == "subagent_runtime_request_submitted":
+            request_id = str(data.get("request_id") or time.time_ns())
+            self._upsert_activity({
+                "id": f"subagent-request-{request_id}",
+                "time": time.strftime("%H:%M:%S"),
+                "event": "Subagent request submitted",
+                "tool": "runtime_request",
+                "state": "WAITING",
+                "arguments": {"request_id": request_id},
+                "agent": "SUBAGENT",
+            })
+            self._set_subagent_state("RUNNING", "Waiting for Runtime response")
         elif "child_context_released" in event_type:
             self._main_context_handoff["child_release"] = {"released": data.get("released")}
             self._record_context_handoff("Child Runtime context released", self._main_context_handoff, "DONE")

@@ -1004,117 +1004,202 @@ class CodingAgentApp(App[None]):
     def _run_subagent(
         self, task: str, focus: str, *, parent_agent: str = "MAIN"
     ) -> dict[str, Any]:
+        """Run the SDK-managed subagent with a bounded budget and real KV handoff."""
         if self._active_subagent:
-            return {
-                "ok": False,
-                "error": "A subagent is already active. Wait for it to finish.",
-            }
+            return {"ok": False, "error": "A subagent is already active. Wait for it to finish."}
         if not task.strip():
             return {"ok": False, "error": "Subagent task cannot be empty."}
+        if self.main_agent is None:
+            return {"ok": False, "error": "Main agent is not initialized."}
+
         self._active_subagent = True
         subagent_id = f"sub-{uuid.uuid4().hex[:7]}"
         settings = dict(self._current_settings)
-        subagent_context_limit = min(
-            settings.get("subagent_context_limit", DEFAULT_SUBAGENT_CONTEXT),
+        context_limit = min(
+            int(settings.get("subagent_context_limit", DEFAULT_SUBAGENT_CONTEXT)),
             self.context_capacity,
-            settings["context_limit"],
+            int(settings.get("context_limit", self.context_capacity)),
         )
-        settings["context_limit"] = max(256, subagent_context_limit)
-        settings["max_output_tokens"] = min(
-            settings["max_output_tokens"], 768, max(64, settings["context_limit"] - 256)
+        tool_budget = min(
+            int(settings.get("subagent_max_tool_call_tokens", 1024)),
+            max(256, context_limit // 8),
         )
-        output: list[str] = []
-        subagent = None
-        succeeded = False
+        output_budget = min(
+            int(settings.get("max_output_tokens", 768)),
+            768,
+            max(64, context_limit - tool_budget - 256),
+        )
         started = time.perf_counter()
-        if parent_agent == "MAIN":
-            self.call_from_thread(
-                self._set_agent_state, "MAIN", "PAUSED · SUBAGENT RUNNING"
-            )
-        else:
-            self.call_from_thread(self._set_agent_state, "MAIN", "IDLE · USER SUBAGENT")
+        succeeded = False
+        handoff: dict[str, Any] = {}
         self._current_tool_agent = "SUBAGENT"
+        self.call_from_thread(self._set_agent_state, "MAIN", "PAUSED · SUBAGENT RUNNING")
         self.call_from_thread(
             self._set_subagent_state,
             "RUNNING",
-            f"{subagent_id}\nFocus: {focus}\nTask: {task}",
+            f"{subagent_id} · {focus}",
         )
+        self.call_from_thread(self._set_subagent_task, task)
+        self.call_from_thread(self._set_subagent_preview, (
+            "Preparing delegated task…\n"
+            f"Context limit  {context_limit:,} tokens\n"
+            f"Tool budget    {tool_budget:,} tokens"
+        ))
+        self.call_from_thread(self._set_stream_status, "Delegating bounded task to subagent", "SUBAGENT")
+        self.call_from_thread(self._upsert_activity, {
+            "id": f"{subagent_id}-started",
+            "time": time.strftime("%H:%M:%S"),
+            "event": "Subagent started",
+            "tool": "subagent",
+            "state": "RUNNING",
+            "arguments": {
+                "task": task,
+                "focus": focus,
+                "context_limit": context_limit,
+                "max_tool_call_tokens": tool_budget,
+            },
+            "agent": parent_agent,
+        })
         try:
             assert self.client is not None
-            subagent = self.client.agent(
+            self._main_context_handoff = {
+                "parent_context_id": getattr(self.main_agent.runtime_context, "id", None),
+                "started_at": time.strftime("%H:%M:%S"),
+                "context_limit": context_limit,
+                "max_tool_call_tokens": tool_budget,
+            }
+            report = self.main_agent.run_subagent(
+                task,
                 instructions=SUBAGENT_INSTRUCTIONS,
                 tools=self._workspace_tools(read_only=True),
                 max_iterations=10,
-                max_output_tokens=settings["max_output_tokens"],
-                context_limit=settings["context_limit"],
-                context_overflow=settings["context_overflow"],
-                tool_choice="auto",
-                trace_callback=lambda event: self._trace_callback("SUBAGENT", event),
-            )
-            self._inspect_context("SUBAGENT", subagent, task, settings)
-            for event in subagent.stream(
-                task,
+                max_output_tokens=output_budget,
+                max_tool_call_tokens=tool_budget,
+                context_limit=context_limit,
+                context_overflow="reject",
+                temperature=settings.get("temperature", 0.2),
+                reasoning_effort=settings.get("reasoning_effort", "medium"),
                 trace=True,
-                max_output_tokens=settings["max_output_tokens"],
-                max_tool_call_tokens=settings["max_tool_call_tokens"],
-                context_limit=settings["context_limit"],
-                context_overflow=settings["context_overflow"],
-                temperature=settings["temperature"],
-                reasoning_effort=settings["reasoning_effort"],
-            ):
-                if isinstance(event, StreamEvent):
-                    if event.text:
-                        output.append(event.text)
-                        preview = "".join(output)[-3500:]
-                        self.call_from_thread(self._set_subagent_preview, preview)
-                    self._capture_usage("SUBAGENT", event)
-                elif isinstance(event, AgentEvent):
-                    self._handle_agent_event("SUBAGENT", event)
-            result = (
-                subagent.last_result.text
-                if subagent.last_result
-                else "".join(output).strip()
             )
-            succeeded = bool(result.strip())
-            report = {
+            handoff = dict(report.get("runtime_handoff") or {})
+            self._main_context_handoff.update(handoff)
+            findings = str(report.get("findings") or "").strip()
+            limitations = report.get("limitations") or []
+            succeeded = bool(findings) and not bool(report.get("unresolved_questions") and not findings)
+            duration = round(time.perf_counter() - started, 2)
+            result = {
                 "ok": succeeded,
                 "subagent_id": subagent_id,
                 "focus": focus,
-                "result": result[:6000],
-                "duration_seconds": round(time.perf_counter() - started, 2),
-                "note": "Subagent local history was discarded after returning this result.",
+                "result": findings[:8_000],
+                "decisions": report.get("decisions") or [],
+                "artifacts": report.get("artifacts") or [],
+                "unresolved_questions": report.get("unresolved_questions") or [],
+                "limitations": limitations,
+                "runtime_handoff": handoff,
+                "duration_seconds": duration,
             }
+            preview = [
+                findings or "Subagent returned no findings.",
+                "",
+                "RUNTIME HANDOFF",
+                self._format_handoff_summary(handoff),
+            ]
+            if limitations:
+                preview.extend(["", "LIMITATIONS", json.dumps(limitations, ensure_ascii=False, indent=2)])
+            self.call_from_thread(self._set_subagent_preview, "\n".join(preview))
             self.call_from_thread(
                 self._set_subagent_state,
-                "COMPLETED",
-                f"{subagent_id}\nFocus: {focus}\nCompleted in {report['duration_seconds']}s",
+                "COMPLETED" if succeeded else "COMPLETED · REVIEW REPORT",
+                f"{subagent_id} · {duration:.1f}s",
+            )
+            self.call_from_thread(self._set_subagent_context, handoff)
+            self.call_from_thread(self._upsert_activity, {
+                "id": f"{subagent_id}-completed",
+                "time": time.strftime("%H:%M:%S"),
+                "event": "Subagent completed",
+                "tool": "subagent",
+                "state": "DONE" if succeeded else "WARNING",
+                "arguments": {
+                    "subagent_id": subagent_id,
+                    "context_limit": context_limit,
+                    "max_tool_call_tokens": tool_budget,
+                },
+                "result": result,
+                "duration_ms": duration * 1000,
+                "agent": parent_agent,
+            })
+            return result
+        except Exception as exc:
+            duration = round(time.perf_counter() - started, 2)
+            self.call_from_thread(
+                self._set_subagent_state,
+                "FAILED",
+                f"{subagent_id} · {type(exc).__name__}",
             )
             self.call_from_thread(
                 self._set_subagent_preview,
-                result[:3500] or "Subagent returned no text.",
+                f"{type(exc).__name__}: {exc}\n\n"
+                "Check the Activity feed for context-budget and Runtime handoff details.",
             )
-            return report
-        except Exception as exc:
-            self.call_from_thread(
-                self._set_subagent_state, "FAILED", f"{subagent_id}\n{exc}"
-            )
-            return {"ok": False, "subagent_id": subagent_id, "error": str(exc)}
+            self.call_from_thread(self._set_subagent_context, handoff)
+            self.call_from_thread(self._upsert_activity, {
+                "id": f"{subagent_id}-failed",
+                "time": time.strftime("%H:%M:%S"),
+                "event": "Subagent failed",
+                "tool": "subagent",
+                "state": "FAILED",
+                "arguments": {
+                    "task": task,
+                    "context_limit": context_limit,
+                    "max_tool_call_tokens": tool_budget,
+                },
+                "error": f"{type(exc).__name__}: {exc}",
+                "duration_ms": duration * 1000,
+                "result": handoff,
+                "agent": parent_agent,
+            })
+            return {
+                "ok": False, "subagent_id": subagent_id,
+                "error": str(exc), "runtime_handoff": handoff,
+            }
         finally:
-            if subagent is not None:
-                try:
-                    subagent.reset()
-                except Exception:
-                    pass
-                del subagent
             self._active_subagent = False
             self._current_tool_agent = "MAIN"
             if parent_agent == "MAIN":
-                parent_state = (
-                    "RESUMING · SUBAGENT COMPLETED"
-                    if succeeded
-                    else "RESUMING · SUBAGENT FAILED"
+                self.call_from_thread(
+                    self._set_agent_state, "MAIN",
+                    "RESUMING · SUBAGENT FINISHED" if succeeded else "RESUMING · SUBAGENT RETURNED",
                 )
-                self.call_from_thread(self._set_agent_state, "MAIN", parent_state)
+
+    @staticmethod
+    def _format_handoff_summary(handoff: dict[str, Any]) -> str:
+        if not handoff:
+            return "No Runtime context handoff was reported."
+        suspend = handoff.get("parent_suspend") or {}
+        resume = handoff.get("parent_resume") or {}
+        child_release = handoff.get("child_release") or {}
+        lines = [
+            f"Parent context  {handoff.get('parent_context_available', 'unknown')}",
+            f"Host RAM snapshot  {'available' if suspend.get('snapshot_available') else 'not reported'}",
+            f"Snapshot size  {CodingAgentApp._format_bytes(suspend.get('snapshot_bytes'))}",
+            f"Child context released  {child_release.get('released', 'not reported')}",
+            f"Parent restored  {resume.get('restored', 'not reported')}",
+            f"Parent reconstructed  {resume.get('reconstructed', 'not reported')}",
+        ]
+        if handoff.get("parent_resume_error"):
+            lines.append(f"Resume error  {handoff['parent_resume_error']}")
+        if handoff.get("parent_rebuilt"):
+            lines.append(f"New parent context  {handoff['parent_rebuilt'].get('context_id', 'created')}")
+        return "\n".join(lines)
+
+    @staticmethod
+    def _format_bytes(value: Any) -> str:
+        try:
+            amount = int(value)
+        except (TypeError, ValueError):
+            return "not reported"
+        return f"{amount / (1024 * 1024):.1f} MiB ({amount:,} bytes)"
 
     def _resolve_workspace_path(self, raw_path: str) -> Path:
         return resolve_workspace_path(self.workspace, raw_path)

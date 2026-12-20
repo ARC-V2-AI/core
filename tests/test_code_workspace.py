@@ -175,8 +175,8 @@ def test_activity_detail_is_bounded_and_expandable() -> None:
     assert "tool_call_started" in source
     assert "tool_call_completed" in source
     assert 'title="Model reasoning"' in source
-    assert "Request submitted · waiting" in source
-    assert "Thinking · waiting for the first token" in source
+    assert "Waiting for model" in source
+    assert "Verifying result" in source
     assert "agent_started" in source
     assert "runtime_request_submitted" in source
     assert "agent_completed" in source
@@ -217,12 +217,10 @@ def test_context_compaction_lifecycle_events_are_visible_in_activity_feed() -> N
     app_path = Path(__file__).parents[1] / "src" / "arc" / "code" / "app.py"
     source = app_path.read_text(encoding="utf-8")
     assert '"context_compaction_started"' in source
-    assert '"context_compaction_summary_started"' in source
-    assert '"context_compaction_fallback"' in source
     assert '"context_compaction_completed"' in source
     assert '"context_compaction_failed"' in source
-    assert "Compressing conversation history before the next request" in source
-    assert "Using a deterministic context summary · continuing" in source
+    assert "Context ready" in source
+    assert "Preparing context" in source
 
 
 def test_tool_calls_render_once_as_expandable_cards_inside_chat() -> None:
@@ -305,16 +303,18 @@ def test_subagent_uses_sdk_handoff_and_reports_parent_restore_state() -> None:
     assert 'id="subagent-context-panel"' in source
 
 
-def test_clear_releases_and_recreates_the_retained_runtime_context() -> None:
+def test_new_session_saves_old_session_and_recreates_runtime_context() -> None:
     app_path = Path(__file__).parents[1] / "src" / "arc" / "code" / "app.py"
     source = app_path.read_text(encoding="utf-8")
-    clear_start = source.index('if command == "/clear":')
-    clear_block = source[
-        clear_start : source.index('if command == "/status":', clear_start)
-    ]
-    assert "self.main_agent.reset()" in clear_block
-    assert "self.main_agent.initialize()" in clear_block
-    assert "self.main_agent.create_runtime_context()" in clear_block
+    clear_start = source.index('if command in {"/clear", "/new"}:')
+    assert "self._start_new_session()" in source[clear_start:clear_start + 140]
+    new_start = source.index("def _start_new_session")
+    new_block = source[new_start:source.index("def _handle_command", new_start)]
+    assert "self.main_agent.save(" in new_block
+    assert "self.main_agent.reset()" in new_block
+    assert "self.main_agent.initialize()" in new_block
+    assert "self.main_agent.create_runtime_context()" in new_block
+    assert "uuid.uuid4()" in new_block
 
 
 def test_activity_marker_shows_real_elapsed_tool_time_without_spinner() -> None:

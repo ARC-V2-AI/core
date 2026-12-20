@@ -1522,10 +1522,7 @@ class CodingAgentApp(App[None]):
         started = self._tool_call_started_at.setdefault(call_id, time.monotonic())
         if current is None:
             feed = self.query_one("#tool-call-feed", Vertical)
-            try:
-                feed.query_one("#tool-call-empty", Static).remove()
-            except Exception:
-                pass
+            feed.query_one("#tool-call-empty", Static).display = False
             arguments_widget = Static("Awaiting tool arguments…", markup=False)
             result_widget = Static("Tool is running…", markup=False)
             footer_widget = Static("", markup=False)
@@ -1586,8 +1583,16 @@ class CodingAgentApp(App[None]):
 
     def _clear_tool_call_cards(self) -> None:
         feed = self.query_one("#tool-call-feed", Vertical)
-        feed.remove_children()
-        feed.mount(Static("No tool calls yet.", id="tool-call-empty", classes="muted"))
+        empty_state = feed.query_one("#tool-call-empty", Static)
+
+        # Keep the original placeholder mounted. Textual removes children
+        # asynchronously, so removing and immediately remounting another
+        # widget with the same ID can raise DuplicateIds.
+        for child in list(feed.children):
+            if child is not empty_state:
+                child.remove()
+        empty_state.display = True
+
         self._tool_call_widgets.clear()
         self._tool_call_order.clear()
         self._tool_call_started_at.clear()

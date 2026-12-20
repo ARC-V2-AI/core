@@ -1443,11 +1443,17 @@ class CodingAgentApp(App[None]):
                 "agent": agent_name,
             })
             self.call_from_thread(self._set_stream_status, "Task completed", "DONE")
+        elif event_type.startswith("subagent_"):
+            self.call_from_thread(
+                self._handle_subagent_sdk_event, event_type, dict(event.data or {})
+            )
+            return
         elif event_type == "tool_call_started":
             self._current_tool_agent = agent_name
             name = str(event.data.get("name", "tool"))
             call_id = str(event.data.get("call_id") or f"{agent_name}-{time.time_ns()}")
             label = self._tool_activity_label(name)
+            self.call_from_thread(self._upsert_tool_call, call_id, agent_name, name, "RUNNING")
             item = {
                 "id": call_id,
                 "time": time.strftime("%H:%M:%S"),
@@ -1465,6 +1471,10 @@ class CodingAgentApp(App[None]):
             name = str(event.data.get("name", "tool"))
             success = bool(event.data.get("success", False))
             duration = float(event.data.get("duration_ms", 0.0))
+            self.call_from_thread(
+                self._upsert_tool_call, call_id, agent_name, name,
+                "DONE" if success else "FAILED", duration_ms=duration
+            )
             item = {
                 "id": call_id,
                 "time": time.strftime("%H:%M:%S"),
@@ -1757,6 +1767,10 @@ class CodingAgentApp(App[None]):
         if event.type == "tool_call_started":
             name = str(data.get("name", "tool"))
             call_id = str(data.get("call_id") or f"{agent_name}-{time.time_ns()}")
+            self.call_from_thread(
+                self._upsert_tool_call, call_id, agent_name, name, "RUNNING",
+                arguments=data.get("arguments")
+            )
             self.call_from_thread(self._upsert_activity, {
                 "id": call_id,
                 "time": time.strftime("%H:%M:%S"),
@@ -1770,6 +1784,12 @@ class CodingAgentApp(App[None]):
         elif event.type == "tool_call_completed":
             name = str(data.get("name", "tool"))
             call_id = str(data.get("call_id") or "")
+            self.call_from_thread(
+                self._upsert_tool_call, call_id, agent_name, name,
+                "DONE" if data.get("success", False) else "FAILED",
+                arguments=data.get("arguments"), result=data.get("result"),
+                error=data.get("error"), duration_ms=data.get("duration_ms"),
+            )
             self.call_from_thread(self._upsert_activity, {
                 "id": call_id,
                 "time": time.strftime("%H:%M:%S"),
@@ -1785,8 +1805,39 @@ class CodingAgentApp(App[None]):
             self.call_from_thread(self._set_stream_status, "Task completed", "DONE")
 
     def _set_stream_status(self, message: str, kind: str = "INFO") -> None:
-        self.query_one("#stream-status", Static).update(message)
+        self._stream_status_base = message
+        self._stream_active = kind in {
+            "THINKING", "TOOL", "CONTEXT", "REVIEW", "APPROVAL",
+            "AUTO", "RESPONSE", "SUBAGENT",
+        }
+        status_text = message
+        if self._active_tool_call_id:
+            started = self._tool_call_started_at.get(self._active_tool_call_id)
+            if started is not None:
+                status_text = f"{message} · {max(0.0, time.monotonic() - started):.1f}s"
+        self.query_one("#stream-status", Static).update(status_text)
         self.query_one("#stream-kind", Static).update(kind)
+        marker = self.query_one("#stream-marker", Static)
+        if not self._stream_active:
+            marker.update("·")
+            marker.styles.color = "#64748b"
+
+    def _tick_activity_marker(self) -> None:
+        if not self._stream_active:
+            return
+        self._pulse_phase = not self._pulse_phase
+        marker = self.query_one("#stream-marker", Static)
+        marker.update("●" if self._pulse_phase else "·")
+        marker.styles.color = "#67c5dc" if self._pulse_phase else "#315d73"
+        message = self._stream_status_base
+        if self._active_tool_call_id:
+            started = self._tool_call_started_at.get(self._active_tool_call_id)
+            if started is not None:
+                elapsed = max(0.0, time.monotonic() - started)
+                message = f"{message} · {elapsed:.1f}s"
+                if elapsed >= 5:
+                    message += " · still running"
+        self.query_one("#stream-status", Static).update(message)
 
     def _append_reasoning(self, chunk: str) -> None:
         self._current_reasoning += chunk
@@ -1950,12 +2001,16 @@ class CodingAgentApp(App[None]):
 
     def _set_subagent_state(self, state: str, details: str) -> None:
         self.query_one("#subagent-state", Static).update(f"Subagent: {state}")
-        self.query_one("#subagent-preview", Static).update(details)
+        self.query_one("#subagent-task", Static).update(details)
+
+    def _set_subagent_task(self, task: str) -> None:
+        self.query_one("#subagent-task", Static).update(task)
 
     def _set_subagent_preview(self, text: str) -> None:
-        self.query_one("#subagent-preview", Static).update(
-            text or "Subagent is working…"
-        )
+        from rich.text import Text
+        log = self.query_one("#subagent-preview", RichLog)
+        log.clear()
+        log.write(Text(text or "Subagent is working…", style="#b7c1ce"))
 
     def _log_tool(self, agent_name: str, name: str, arguments: str) -> None:
         self._write_log(f"{agent_name} TOOL → {name} {arguments[:1500]}", "#fcd34d")

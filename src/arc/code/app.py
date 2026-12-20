@@ -2402,6 +2402,27 @@ class CodingAgentApp(App[None]):
         ]
         self.query_one("#runtime-details", Static).update("\n".join(runtime_lines))
 
+        reasoning_support = self._find_nested(
+            status_map, ("supports_reasoning", "reasoning_supported", "reasoning")
+        )
+        reasoning_select = self.query_one("#reasoning-effort", Select)
+        reasoning_description = self.query_one("#reasoning-description", Static)
+        if reasoning_support is False:
+            reasoning_select.disabled = True
+            reasoning_description.update(
+                "This model protocol does not advertise native reasoning support; the setting is disabled."
+            )
+        elif reasoning_support is True:
+            reasoning_select.disabled = False
+            reasoning_description.update(
+                "Runtime reports native reasoning support. Effort maps to a per-request token allowance."
+            )
+        else:
+            reasoning_select.disabled = False
+            reasoning_description.update(
+                "Runtime has not reported reasoning capability explicitly; unsupported protocols safely ignore the hint."
+            )
+
         rss = self._find_nested(memory_map, ("VmRSS", "rss_bytes", "resident_bytes"))
         peak = self._find_nested(memory_map, ("VmHWM", "peak_rss_bytes", "peak_resident_bytes"))
         gpu_used = self._find_nested(memory_map, ("used_mb", "gpu_used_mb"))

@@ -815,7 +815,7 @@ class ApprovalScreen(ModalScreen[bool]):
             timeout = max(1, min(int(timeout_seconds), 180))
             settings = dict(self._current_settings)
             execution_mode = str(settings.get("execution_mode", "build"))
-            approval_mode = "review" if execution_mode == "work" else str(settings.get("approval_mode", "manual"))
+            approval_mode = "none" if execution_mode == "work" else str(settings.get("approval_mode", "manual"))
             proposal = f"Working directory: {self.workspace}\nTimeout: {timeout}s\n\n{command}"
             if execution_mode == "work":
                 try:
@@ -1514,9 +1514,11 @@ class ApprovalScreen(ModalScreen[bool]):
                 self._handle_subagent_sdk_event, event_type, dict(event.data or {})
             )
             return
-        elif event_type == "tool_call_started":
-            self._current_tool_agent = agent_name
-            name = str(event.data.get("name", "tool"))
+        # Tool lifecycle cards are rendered only from the streamed AgentEvent
+        # path (_handle_agent_event). The separate SDK callback intentionally
+        # handles request/context progress only, preventing duplicate cards.
+        
+    def _upsert_tool_call(            name = str(event.data.get("name", "tool"))
             call_id = str(event.data.get("call_id") or f"{agent_name}-{time.time_ns()}")
             label = self._tool_activity_label(name)
             self.call_from_thread(self._upsert_tool_call, call_id, agent_name, name, "RUNNING")
@@ -1600,7 +1602,6 @@ class ApprovalScreen(ModalScreen[bool]):
             }
             self._tool_call_widgets[call_id] = current
             self._tool_call_order.append(call_id)
-            self._write_log(f"{agent_name} · TOOL REQUESTED · {name}", "#fcd34d")
             while len(self._tool_call_order) > 10:
                 expired = self._tool_call_order.pop(0)
                 old = self._tool_call_widgets.pop(expired, None)
@@ -1626,11 +1627,6 @@ class ApprovalScreen(ModalScreen[bool]):
             self._tool_call_started_at.pop(call_id, None)
             if self._active_tool_call_id == call_id:
                 self._active_tool_call_id = None
-            self._write_log(
-                f"{agent_name} · TOOL {state} · {name} · {duration / 1000:.2f}s"
-                if duration is not None else f"{agent_name} · TOOL {state} · {name}",
-                "#86efac" if state == "DONE" else "#fca5a5",
-            )
         else:
             self._active_tool_call_id = call_id
             self._set_stream_status(self._tool_activity_label(name), "TOOL")

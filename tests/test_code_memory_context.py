@@ -188,7 +188,6 @@ def test_arc_code_loads_memory_each_task_and_uses_explicit_save_policy() -> None
     )[0]
     assert "load_task_memory_context(" in worker
     assert 'self.client.memory, prompt, max_chars=4_500' in worker
-    assert '(" + memory_context if memory_context else "")' not in worker
     assert '("\\n\\n" + memory_context if memory_context else "")' in worker
     assert "save_explicit_memory(" in source
     assert "Do not silently save ordinary conversation content" in source

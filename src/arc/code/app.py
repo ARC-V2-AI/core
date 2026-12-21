@@ -1523,6 +1523,35 @@ class CodingAgentApp(App[None]):
         self._programmatic_context_value = None
         self._context_input_dirty = True
 
+    def _set_permission_toggle(self, widget_id: str, enabled: bool) -> None:
+        """Apply an explicit permission choice returned by ask_user."""
+        switch = self.query_one(f"#{widget_id}", Switch)
+        switch.value = bool(enabled)
+        key = "share_network" if widget_id == "share-network" else "allow_shell"
+        self._current_settings[key] = bool(enabled)
+        if widget_id == "share-network":
+            self._browser_preflight_cache = None
+            if enabled:
+                self._blocked_capabilities.pop("inspect", None)
+                self._blocked_capabilities.pop("research", None)
+            else:
+                for capability in ("inspect", "research"):
+                    self._active_capabilities.discard(capability)
+                    if self.main_agent is not None:
+                        self.main_agent.disable_tools(self._capability_groups.get(capability, []))
+        elif widget_id == "allow-shell":
+            if enabled:
+                self._blocked_capabilities.pop("execute", None)
+            else:
+                self._active_capabilities.discard("execute")
+                if self.main_agent is not None:
+                    self.main_agent.disable_tools(self._capability_groups.get("execute", []))
+        self._update_capability_view()
+        self._write_log(
+            f"Permission updated · {key} {'enabled' if enabled else 'disabled'}",
+            "#86efac" if enabled else "#fbbf24",
+        )
+
     def on_switch_changed(self, event: Switch.Changed) -> None:
         """Keep visible ON/OFF states synchronized with safety switches."""
         switch_id = event.switch.id
@@ -1532,10 +1561,25 @@ class CodingAgentApp(App[None]):
         }
         status_id = status_ids.get(switch_id or "")
         if switch_id == "share-network":
-            # The network toggle remains available while a task is running.
-            # Apply the new policy to subsequent sandbox/tool invocations in
-            # this same turn; an already-running process keeps its namespace.
             self._current_settings["share_network"] = bool(event.value)
+            self._browser_preflight_cache = None
+            if event.value:
+                self._blocked_capabilities.pop("inspect", None)
+                self._blocked_capabilities.pop("research", None)
+            else:
+                for capability in ("inspect", "research"):
+                    self._active_capabilities.discard(capability)
+                    if self.main_agent is not None:
+                        self.main_agent.disable_tools(self._capability_groups.get(capability, []))
+        elif switch_id == "allow-shell":
+            self._current_settings["allow_shell"] = bool(event.value)
+            if event.value:
+                self._blocked_capabilities.pop("execute", None)
+            else:
+                self._active_capabilities.discard("execute")
+                if self.main_agent is not None:
+                    self.main_agent.disable_tools(self._capability_groups.get("execute", []))
+        self._update_capability_view()
         if switch_id == "show-reasoning":
             panel = self.query_one("#reasoning-panel", Collapsible)
             panel.display = bool(event.value)
@@ -1832,51 +1876,176 @@ class CodingAgentApp(App[None]):
         return None
 
     def _activate_capability(self, capability: str) -> dict[str, Any]:
-        """Validate and expose one capability family, with one shared gate path."""
+        """Validate and expose one capability family; blocked requests are sticky per task."""
         group = self._capability_groups.get(capability, [])
         if not group:
             return {"ok": False, "available": False, "message": f"Unknown or empty capability: {capability}"}
+        visible = set(getattr(self.main_agent, "available_tool_names", ()))
+        if set(group).issubset(visible):
+            self._active_capabilities.add(capability)
+            return {"ok": True, "capability": capability, "enabled_tools": group, "already_enabled": True}
         if capability in self._active_capabilities:
             return {"ok": True, "capability": capability, "enabled_tools": group, "already_enabled": True}
+        blocked_reason = self._blocked_capabilities.get(capability)
+        if blocked_reason:
+            return {
+                "ok": False, "available": False, "blocked": True,
+                "capability": capability, "message": blocked_reason,
+                "next_step": "This capability is blocked for the current task. Do not retry it; ask the user or choose another approach.",
+            }
         reason = self._capability_unavailable_reason(capability)
         if reason:
+            self._blocked_capabilities[capability] = reason
+            self.call_from_thread(
+                self._write_log, f"Capability blocked · {capability} · {reason}", "#fbbf24"
+            )
+            self.call_from_thread(self._update_capability_view)
             return {
-                "ok": False, "available": False, "capability": capability,
-                "message": reason,
-                "next_step": "Do not retry until the listed prerequisite is satisfied.",
+                "ok": False, "available": False, "blocked": True,
+                "capability": capability, "message": reason,
+                "next_step": "Do not repeat this request until the user changes the prerequisite.",
             }
         try:
             self.main_agent.enable_tools(group)
         except Exception as exc:
+            reason = f"Capability activation failed: {type(exc).__name__}: {str(exc)[:240]}"
+            self._blocked_capabilities[capability] = reason
+            self.call_from_thread(
+                self._write_log, f"Capability blocked · {capability} · {reason}", "#fca5a5"
+            )
+            self.call_from_thread(self._update_capability_view)
             return {
-                "ok": False, "available": False, "capability": capability,
-                "message": f"Capability activation failed: {type(exc).__name__}: {str(exc)[:240]}",
+                "ok": False, "available": False, "blocked": True,
+                "capability": capability, "message": reason,
+                "next_step": "Do not retry this capability during the current task.",
             }
         self._active_capabilities.add(capability)
+        self._blocked_capabilities.pop(capability, None)
+        tools_text = ", ".join(group)
+        self.call_from_thread(
+            self._write_log, f"Capability loaded · {capability} · {tools_text}", "#86efac"
+        )
+        self.call_from_thread(
+            self._set_stream_status, f"Loaded capability · {capability}", "CAPABILITY"
+        )
+        self.call_from_thread(self._update_capability_view)
         return {
             "ok": True, "capability": capability, "enabled_tools": group,
-            "message": f"Capability {capability} is enabled for this task phase.",
+            "message": f"Capability {capability} loaded for this task phase.",
         }
+
+    def _semantic_capability_candidates(self, prompt: str) -> list[str]:
+        """Use the local embedding model to rank a small candidate list."""
+        if not prompt.strip() or self.client is None:
+            return []
+        try:
+            documents = capability_embedding_texts()
+            names = list(documents)
+            if self._capability_embedding_vectors is None:
+                response = self.client.embeddings.create(
+                    input=[documents[name] for name in names], input_type="document"
+                )
+                rows = response.data
+                vectors = {
+                    name: [float(value) for value in row.get("embedding", [])]
+                    for name, row in zip(names, rows)
+                }
+                if not vectors or any(not vector for vector in vectors.values()):
+                    raise ValueError("Capability embeddings are empty.")
+                self._capability_embedding_vectors = vectors
+            query_response = self.client.embeddings.create(input=prompt, input_type="query")
+            if not query_response.data:
+                raise ValueError("Capability query embedding is empty.")
+            query = [float(value) for value in query_response.data[0].get("embedding", [])]
+            query_norm = math.sqrt(sum(value * value for value in query))
+            if query_norm <= 0:
+                raise ValueError("Capability query embedding is zero.")
+            scores: dict[str, float] = {}
+            for name, vector in self._capability_embedding_vectors.items():
+                if len(vector) != len(query):
+                    continue
+                norm = math.sqrt(sum(value * value for value in vector))
+                if norm > 0:
+                    scores[name] = sum(a * b for a, b in zip(query, vector)) / (query_norm * norm)
+            return rank_capability_scores(scores, limit=2, threshold=0.28)
+        except Exception as exc:
+            if not self._capability_embedding_warning_logged:
+                self._capability_embedding_warning_logged = True
+                self.call_from_thread(
+                    self._write_log,
+                    f"Semantic routing unavailable; deterministic routing remains active · {type(exc).__name__}: {str(exc)[:160]}",
+                    "#fbbf24",
+                )
+            return []
+
+    def _update_capability_view(
+        self, available_tools: list[str] | tuple[str, ...] | None = None
+    ) -> None:
+        if available_tools is None:
+            available_tools = (
+                list(getattr(self.main_agent, "available_tool_names", ()))
+                if self.main_agent is not None else list(self._base_tool_names)
+            )
+        self._visible_tool_names = list(dict.fromkeys(str(name) for name in available_tools))
+        rendered = format_capability_status(
+            base_tools=self._base_tool_names,
+            active_tools=self._visible_tool_names,
+            active_capabilities=sorted(self._active_capabilities),
+            blocked=self._blocked_capabilities,
+            max_tools=18,
+        )
+        try:
+            self.query_one("#task-capability-status", Static).update(rendered)
+        except Exception:
+            pass
+
+    def _apply_task_phase(
+        self, phase: str, *, next_action: str | None = None, reason: str | None = None
+    ) -> None:
+        self._current_task_phase = str(phase or "understand").casefold()
+        self._set_task_hud_stage(format_task_phase(self._current_task_phase))
+        active: dict[str, Any] = {}
+        if self.main_agent is not None:
+            state = getattr(self.main_agent, "task_state", {})
+            candidate = state.get("active_task", {}) if isinstance(state, dict) else {}
+            if isinstance(candidate, dict):
+                active = candidate
+        if next_action is not None:
+            active["next_action"] = str(next_action)[:500]
+        active["phase"] = self._current_task_phase
+        label = str(active.get("next_action") or "working through the current phase").strip()
+        self.query_one("#task-next-action", Static).update(("Next: " + label)[:180])
+        if reason:
+            self._write_log(
+                f"Task phase · {format_task_phase(self._current_task_phase)} · {reason[:180]}",
+                "#7dd3fc",
+            )
 
     def _preflight_capabilities(
         self, prompt: str, settings: dict[str, Any]
     ) -> tuple[list[str], dict[str, str]]:
-        """Load likely capability families before the model's first reasoning pass."""
+        """Combine semantic retrieval with deterministic rules and hard gates."""
+        semantic_candidates = self._semantic_capability_candidates(prompt)
         candidates = infer_initial_capabilities(
             prompt,
             execution_mode=str(settings.get("execution_mode", "work")),
             tool_strategy=str(settings.get("tool_strategy", "native")),
             allow_shell=bool(settings.get("allow_shell", False)),
             share_network=bool(settings.get("share_network", False)),
+            semantic_candidates=semantic_candidates,
         )
-        preloaded: list[str] = []
+        preloaded: list[str] = ["ask_user"]
+        self._active_capabilities.add("ask_user")
         unavailable: dict[str, str] = {}
         for capability in candidates:
+            if capability == "ask_user":
+                continue
             result = self._activate_capability(capability)
             if result.get("ok"):
                 preloaded.append(capability)
             else:
                 unavailable[capability] = str(result.get("message") or "Not available this turn.")
+        self.call_from_thread(self._update_capability_view)
         return preloaded, unavailable
 
     def _capability_map_prompt(
@@ -2670,7 +2839,17 @@ class CodingAgentApp(App[None]):
             answer = future.result()
             if answer is None:
                 return {"ok": False, "cancelled": True, "message": "The user cancelled this question."}
-            return {"ok": True, "answers": answer}
+            granted: list[str] = []
+            if str(answer.get("network", "")).casefold() == "enable":
+                self.call_from_thread(self._set_permission_toggle, "share-network", True)
+                granted.append("network")
+            if str(answer.get("shell", "")).casefold() == "enable":
+                self.call_from_thread(self._set_permission_toggle, "allow-shell", True)
+                granted.append("shell")
+            return {
+                "ok": True, "answers": answer, "permissions_granted": granted,
+                "message": "ARC applied the explicitly selected permission." if granted else "User response received.",
+            }
 
         @tool
         def show_plan_ui(spec: dict[str, Any]) -> dict[str, Any]:
@@ -2699,7 +2878,9 @@ class CodingAgentApp(App[None]):
             """Load one capability from the capability map for the current task phase."""
             result = self._activate_capability(capability)
             if result.get("ok"):
-                self.call_from_thread(self._set_task_hud_stage, capability)
+                self.call_from_thread(self._set_stream_status, f"Capability loaded · {capability}", "CAPABILITY")
+            else:
+                self.call_from_thread(self._set_stream_status, f"Capability blocked · {capability}", "WARNING")
             return result
 
         tools = [list_files, read_file, search_text, web_search, git_status, git_diff]

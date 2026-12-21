@@ -634,7 +634,11 @@ class CodingAgentApp(App[None]):
     #context-indicator { width: auto; min-width: 10; color: #93c5fd; text-style: bold; content-align: right middle; }
     #context-indicator.context-warning { color: #fbbf24; }
     #context-indicator.context-critical { color: #f87171; }
+    #context-details-toggle { width: 10; min-width: 10; height: 3; margin-left: 1; }
     #compact-now { width: 13; min-width: 13; height: 3; margin-left: 1; }
+    #context-details-panel { height: auto; max-height: 5; border: none; padding: 0 1; background: transparent; }
+    #context-details-value { height: auto; max-height: 5; color: #94a3b8; padding: 0 1; }
+
     #stream-kind, #live-output, #reasoning-panel, #activity-panel, #side-pane { display: none; }
     #composer { height: auto; min-height: 9; max-height: 14; margin-top: 1; }
     #attachment-row { height: 3; min-height: 3; }
@@ -756,12 +760,15 @@ class CodingAgentApp(App[None]):
                     yield Static("·", id="stream-marker")
                     yield Static("Ready.", id="stream-status")
                     yield Static("CTX —", id="context-indicator")
+                    yield Button("Details", id="context-details-toggle")
                     yield Button("Summarize", id="compact-now")
                     yield Static("OUTPUT", id="stream-kind")
                 yield Static("", id="live-output", markup=False)
             with Horizontal(id="task-hud"):
                 yield Static("No active task", id="task-hud-goal")
                 yield Static("READY", id="task-hud-stage")
+            with Collapsible(title="Context inspector", id="context-details-panel", collapsed=True):
+                yield Static("No request inspected yet.", id="context-details-value", markup=False)
             # Technical panels remain mounted for diagnostics and compatibility,
             # but stay out of the default coding transcript.
             with Collapsible(title="Model reasoning", id="reasoning-panel", collapsed=True):
@@ -3043,10 +3050,27 @@ class CodingAgentApp(App[None]):
         elif percentage >= 60 or data.get("compaction_approaching"):
             indicator.add_class("context-warning")
 
+    def _update_context_details(self, data: dict[str, Any]) -> None:
+        lines = [
+            f"Prompt  {self._fmt_int(data.get('prompt_tokens'))} / {self._fmt_int(data.get('context_window') or data.get('configured_context_limit'))} tokens",
+            f"Output reserve  {self._fmt_int(data.get('max_output_tokens'))}  ·  safety margin  {self._fmt_int(data.get('safety_margin_tokens'))}",
+            f"Remaining  {self._fmt_int(data.get('remaining_tokens'))}  ·  fits  {data.get('fits', 'not reported')}",
+        ]
+        breakdown = data.get("token_breakdown") or data.get("components")
+        if isinstance(breakdown, dict) and breakdown:
+            lines.append("Components  " + "  ·  ".join(
+                f"{str(name)[:24]}: {self._fmt_int(count)}"
+                for name, count in list(breakdown.items())[:6]
+            ))
+        else:
+            lines.append("Per-component breakdown  not reported by this Runtime version")
+        self.query_one("#context-details-value", Static).update("\n".join(lines))
+
     def _update_context(self, agent_name: str, data: dict[str, Any]) -> None:
         self._last_context[agent_name] = data
         if agent_name == "MAIN":
             self._update_context_indicator(data)
+            self._update_context_details(data)
         prompt = data.get("prompt_tokens")
         window = data.get("context_window") or data.get("configured_context_limit")
         remaining = data.get("remaining_tokens")
@@ -4014,6 +4038,9 @@ class CodingAgentApp(App[None]):
             self.action_close_settings()
         elif event.button.id == "compact-now":
             self._start_manual_compaction()
+        elif event.button.id == "context-details-toggle":
+            panel = self.query_one("#context-details-panel", Collapsible)
+            panel.collapsed = not panel.collapsed
         elif event.button.id == "stop":
             self.action_cancel_task()
         elif event.button.id == "record-voice":

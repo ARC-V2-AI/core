@@ -378,11 +378,9 @@ class UserQuestionScreen(ModalScreen[dict[str, Any] | None]):
                     options = [(item["label"], item["value"]) for item in field["options"]]
                     default = field["default"]
                     values = [item["value"] for item in field["options"]]
-                    chosen = str(default) if default is not None and str(default) in values else (
-                        values[0] if field["required"] else Select.BLANK
-                    )
+                    chosen = str(default) if default is not None and str(default) in values else Select.BLANK
                     widget = Select(
-                        options, value=chosen, allow_blank=not field["required"],
+                        options, value=chosen, allow_blank=True,
                         id=f"user-question-select-{index}",
                     )
                     self._field_widgets[field_id] = widget

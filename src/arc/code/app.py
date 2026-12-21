@@ -21,6 +21,7 @@ import ast
 import hashlib
 import html
 import json
+import math
 import os
 import re
 import shutil
@@ -62,7 +63,12 @@ from textual.widgets import (
 
 from arc_v2_inference_client import AgentEvent, InferenceClient, StreamEvent, tool
 from arc.code.completion import completion_blocker
-from arc.code.capabilities import format_capability_catalog, infer_initial_capabilities
+from arc.code.capabilities import (
+    capability_embedding_texts, format_capability_catalog,
+    infer_initial_capabilities, rank_capability_scores,
+)
+from arc.code.skills import format_skill_guidance, select_skills
+from arc.code.task_progress import format_capability_status, format_task_phase, phase_for_tool
 from arc.code.ui_protocol import normalize_plan_ui_spec
 from arc.code.workspace import (
     DOCUMENT_SUFFIXES, IGNORED_DIRS, TEXT_SUFFIXES, atomic_write_text,
@@ -909,10 +915,14 @@ class CodingAgentApp(App[None]):
     Screen { layers: default overlay; background: #0b1020; color: #dce5f2; }
     Header, Footer { background: #101827; }
     #main-pane { height: 1fr; padding: 0 1 1 1; border: round #26364a; background: #0d1425; }
-    #topbar { height: 3; min-height: 3; align-vertical: middle; }
+    #topbar { height: 4; min-height: 4; align-vertical: middle; padding: 0 1; }
     #project-label { width: 1fr; min-width: 8; color: #dce5f2; text-style: bold; content-align: left middle; }
-    #execution-mode { width: 23; min-width: 19; }
     #settings-button { width: 12; min-width: 12; height: 3; min-height: 3; margin-right: 1; }
+    #execution-mode { width: 18; min-width: 16; height: 3; min-height: 3; }
+    #tool-strategy { width: 16; min-width: 14; height: 3; min-height: 3; }
+    #shell-control, #network-control { width: auto; min-width: 12; height: 3; min-height: 3; align-vertical: middle; margin-left: 1; }
+    #shell-label, #network-label { width: 6; min-width: 6; color: #dce5f2; text-style: bold; content-align: left middle; }
+    #allow-shell, #share-network { width: 7; min-width: 7; height: 3; min-height: 3; }
     #stop { display: none; min-width: 12; }
     #side-pane { display: none; }
     #settings-overlay-host { display: none; position: absolute; offset: 0 0; width: 100%; height: 100%; layer: overlay; align: center middle; background: #0b1020 78%; }
@@ -925,10 +935,6 @@ class CodingAgentApp(App[None]):
     #settings-drawer Input, #settings-drawer Select { width: 1fr; margin-bottom: 1; }
     #settings-drawer Switch { width: 12; margin-bottom: 1; }
     #tool-calls-toggle { height: auto; min-height: 1; }
-    #tool-strategy { width: 20; min-width: 17; }
-    #shell-label, #network-label { width: auto; min-width: 5; color: #9badc3; content-align: center middle; margin-left: 1; }
-    #network-label { min-width: 7; }
-    #allow-shell, #share-network { width: auto; min-width: 7; height: auto; min-height: 3; }
     #chat-scroll { height: 1fr; overflow-y: auto; }
     #conversation { height: 1fr; min-height: 8; border: none; padding: 0 1; scrollbar-gutter: stable; }
     #tool-calls-panel { height: auto; min-height: 0; border: none; padding: 0 1; margin: 0; background: transparent; }
@@ -936,25 +942,31 @@ class CodingAgentApp(App[None]):
     #tool-call-feed { height: auto; max-height: 18; overflow-y: auto; }
     .tool-call-card { height: auto; max-height: 14; margin-bottom: 1; border: round #31445d; }
     .tool-call-detail { height: auto; max-height: 10; overflow-y: auto; padding: 0 1; color: #aebccd; }
-    #stream-panel { height: 2; min-height: 2; max-height: 2; border: none; padding: 0 1; background: transparent; }
-    #task-hud { height: 1; min-height: 1; padding: 0 1; background: transparent; }
-    #task-hud-goal { width: 1fr; height: 1; color: #9fb3cc; }
-    #task-hud-stage { width: 24; height: 1; color: #7dd3fc; text-style: bold; content-align: right middle; }
+    #stream-panel { height: 3; min-height: 3; max-height: 3; border: none; padding: 0 1; background: transparent; }
+    #task-hud { height: 4; min-height: 4; max-height: 4; padding: 0 1; background: #101827; border: round #26364a; }
+    #task-hud-main { height: 1; min-height: 1; }
+    #task-hud-tools { height: 1; min-height: 1; }
+    #task-hud-goal { width: 1fr; height: 1; color: #dce5f2; }
+    #task-hud-stage { width: 16; min-width: 12; height: 1; color: #7dd3fc; text-style: bold; content-align: right middle; }
+    #task-capability-status { height: 2; max-height: 2; color: #94a3b8; padding: 0 1; }
+    #task-next-action { height: 1; color: #94a3b8; padding: 0 1; }
 
-    #stream-header { height: 2; min-height: 2; align-vertical: middle; }
+    #stream-header { height: 3; min-height: 3; align-vertical: middle; }
     #stream-marker { width: 2; color: #64748b; }
     #stream-status { width: 1fr; color: #9fb3cc; }
     #context-indicator { width: auto; min-width: 10; color: #93c5fd; text-style: bold; content-align: right middle; }
     #context-indicator.context-warning { color: #fbbf24; }
     #context-indicator.context-critical { color: #f87171; }
-    #context-details-toggle { width: 10; min-width: 10; height: 1; min-height: 1; margin-left: 1; }
-    #context-details-panel { display: none; height: auto; max-height: 8; margin: 0 1; padding: 0 1; border: round #26364a; }
-    #compact-now { width: 11; min-width: 11; height: 1; min-height: 1; margin-left: 1; }
-    #topbar Select { height: 3; min-height: 3; border: none; padding: 0 1; }
+    #context-details-toggle { width: 12; min-width: 12; height: 3; min-height: 3; margin-left: 1; }
+    #context-details-panel { display: none; height: auto; max-height: 10; margin: 0 1; padding: 1 2; border: round #26364a; }
+    #compact-now { width: 12; min-width: 12; height: 3; min-height: 3; margin-left: 1; }
+    #topbar Select { height: 3; min-height: 3; border: round #2c405b; padding: 0 1; background: #172338; }
     #topbar Button {
-        height: 3; min-height: 3; border: none; padding: 0 1;
+        height: 3; min-height: 3; border: round #31445d; padding: 0 1;
         background: #18263a; color: #dce5f2;
     }
+    #topbar Switch { width: 7; min-width: 7; height: 3; min-height: 3; }
+    #task-hud-tools-label { width: 12; height: 1; color: #7dd3fc; text-style: bold; }
     #attachment-row Button, #buttons Button {
         height: 1; min-height: 1; border: none; padding: 0 1;
         background: #18263a; color: #dce5f2;
@@ -962,16 +974,18 @@ class CodingAgentApp(App[None]):
     #topbar Button:focus, #attachment-row Button:focus, #buttons Button:focus {
         border: none; text-style: bold; background: #263d58;
     }
-    #execution-mode { width: 23; min-width: 19; }
-    #tool-strategy { width: 20; min-width: 17; }
-    #shell-label, #network-label { margin-left: 1; }
-    #allow-shell, #share-network { width: 6; height: 3; min-height: 3; }
+    #execution-mode { width: 18; min-width: 16; }
+    #tool-strategy { width: 16; min-width: 14; }
+    #shell-label, #network-label { margin-left: 0; }
+    #allow-shell, #share-network { width: 7; min-width: 7; height: 3; min-height: 3; }
     #context-details-value { height: auto; max-height: 5; color: #94a3b8; padding: 0 1; }
     Screen.-wide {
-        #execution-mode { width: 17; min-width: 15; }
-        #tool-strategy { width: 15; min-width: 13; }
-        #shell-label, #network-label { display: none; }
-        #allow-shell, #share-network { min-width: 6; }
+        #project-label { width: 1fr; min-width: 5; }
+        #execution-mode { width: 16; min-width: 14; }
+        #tool-strategy { width: 14; min-width: 12; }
+        #shell-control, #network-control { min-width: 10; }
+        #shell-label, #network-label { width: 5; min-width: 5; }
+        #allow-shell, #share-network { width: 6; min-width: 6; }
     }
     Screen.-normal {
         #project-label { display: none; }
@@ -979,7 +993,8 @@ class CodingAgentApp(App[None]):
         #execution-mode { width: 15; min-width: 13; }
         #tool-strategy { width: 13; min-width: 11; }
         #shell-label, #network-label { display: none; }
-        #allow-shell, #share-network { min-width: 6; }
+        #shell-control, #network-control { min-width: 7; }
+        #allow-shell, #share-network { width: 6; min-width: 6; }
     }
 
     #stream-kind, #live-output, #reasoning-panel, #activity-panel, #side-pane { display: none; }
@@ -1039,6 +1054,11 @@ class CodingAgentApp(App[None]):
         self._capability_groups: dict[str, list[str]] = {}
         self._base_tool_names: list[str] = []
         self._active_capabilities: set[str] = set()
+        self._blocked_capabilities: dict[str, str] = {}
+        self._capability_embedding_vectors: dict[str, list[float]] | None = None
+        self._capability_embedding_warning_logged = False
+        self._visible_tool_names: list[str] = []
+        self._current_task_phase = "ready"
         self._managed_processes: dict[str, dict[str, Any]] = {}
         self._browser_preflight_cache: tuple[bool, str | None] | None = None
         self._browser_executable: str | None = None
@@ -1079,23 +1099,25 @@ class CodingAgentApp(App[None]):
                 yield Static(f"ARC  /  {self.workspace.name}", id="project-label")
                 yield Button("Settings", id="settings-button")
                 yield Select(
-                    [("Auto · sandbox", "work"), ("Ask before actions", "build"), ("Plan", "plan")],
+                    [("Auto Sandbox", "work"), ("Ask Before", "build"), ("Plan", "plan")],
                     value="work", id="execution-mode", allow_blank=False,
                 )
                 yield Select(
-                    [("Native tools", "native"), ("Programmatic tools", "programmatic")],
+                    [("Native", "native"), ("Programmatic", "programmatic")],
                     value="native", id="tool-strategy", allow_blank=False,
                 )
-                yield Static("Shell", id="shell-label")
-                yield Switch(
-                    value=True, id="allow-shell",
-                    tooltip="Enable shell and dev-server tools in the selected execution mode.",
-                )
-                yield Static("Network", id="network-label")
-                yield Switch(
-                    value=False, id="share-network",
-                    tooltip="Share host network with sandbox for package downloads and localhost preview.",
-                )
+                with Horizontal(id="shell-control"):
+                    yield Static("Shell", id="shell-label")
+                    yield Switch(
+                        value=True, id="allow-shell",
+                        tooltip="Enable shell and dev-server tools in the selected execution mode.",
+                    )
+                with Horizontal(id="network-control"):
+                    yield Static("Network", id="network-label")
+                    yield Switch(
+                        value=False, id="share-network",
+                        tooltip="Share host network with sandbox for package downloads and localhost preview.",
+                    )
             with Vertical(id="chat-scroll"):
                 yield RichLog(id="conversation", wrap=True, markup=False, highlight=False)
                 with Vertical(id="tool-calls-panel"):
@@ -1108,12 +1130,17 @@ class CodingAgentApp(App[None]):
                     yield Static("Ready.", id="stream-status")
                     yield Static("CTX —", id="context-indicator")
                     yield Button("Context", id="context-details-toggle")
-                    yield Button("Summarize", id="compact-now")
+                    yield Button("Compact", id="compact-now")
                     yield Static("OUTPUT", id="stream-kind")
                 yield Static("", id="live-output", markup=False)
-            with Horizontal(id="task-hud"):
-                yield Static("No active task", id="task-hud-goal")
-                yield Static("READY", id="task-hud-stage")
+            with Vertical(id="task-hud"):
+                with Horizontal(id="task-hud-main"):
+                    yield Static("No active task", id="task-hud-goal")
+                    yield Static("READY", id="task-hud-stage")
+                with Horizontal(id="task-hud-tools"):
+                    yield Static("TOOL ACCESS", id="task-hud-tools-label")
+                    yield Static("Allowed: list_files · read_file · search_text · write_file · edit_file", id="task-capability-status")
+                yield Static("Next: waiting for a task", id="task-next-action")
             with Collapsible(title="Context inspector", id="context-details-panel", collapsed=True):
                 yield Static("No request inspected yet.", id="context-details-value", markup=False)
             # Technical panels remain mounted for diagnostics and compatibility,
@@ -4781,9 +4808,6 @@ class CodingAgentApp(App[None]):
             size = int(item.get("size_bytes", 0) or 0)
             size_label = f"{size / 1024:.1f} KB" if size else "size unknown"
             lines.append(f"{item['name']} · {item['kind']} · {size_label} · {item['state']}")
-            preview = str(item.get("preview") or "").replace("\n", " ").strip()
-            if preview:
-                lines.append(f"  {preview[:220]}")
         if len(attached_files) > 4:
             lines.append(f"+ {len(attached_files) - 4} earlier files · open Files to manage")
         widget.update("\n".join(lines))

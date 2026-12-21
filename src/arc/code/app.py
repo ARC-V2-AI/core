@@ -347,7 +347,7 @@ For implementation or debugging tasks, normally load execute when shell is enabl
 
 Process lifecycle: use start_process for long-running servers, not run_command. Before starting a server, check whether you already started one for the same port/command; ARC deduplicates managed processes and reports port conflicts. After starting, use process_status/process_output and wait_for_process with the intended port when available. If a port is already in use, do not blindly start a second server or change ports. Identify whether the existing service is the intended preview, reuse it when appropriate, or report the conflict.
 
-For local web verification: use browser_inspect and read_file on its screenshot. Do not install Playwright or Chromium inside the sandbox. Repeat inspection only when diagnostics show a concrete issue.
+For local web verification: use browser_inspect and read_file on its screenshot. Do not try to install browser packages in the sandbox; do not install Playwright or Chromium inside the sandbox. Repeat inspection only when diagnostics show a concrete issue.
 
 Use ask_user only when a user decision genuinely blocks progress. Provide a concise title, short explanation, and only the fields needed. Selection fields accept "select" as an alias for single_select; use explicit options. ARC renders the form; do not invent HTML or JavaScript.
 
@@ -2321,7 +2321,8 @@ class CodingAgentApp(App[None]):
                     normalized_cwd = "."
                 elif normalized_cwd.startswith("/workspace/"):
                     normalized_cwd = normalized_cwd[len("/workspace/"):]
-                key = _process_dedupe_key(command, normalized_cwd)
+                cwd = normalized_cwd
+                key = _process_dedupe_key(command, cwd)
 
                 # If this ARC session already owns a process for the same listener
                 # port (or exact command/cwd), return it instead of launching a twin.
@@ -2360,7 +2361,7 @@ class CodingAgentApp(App[None]):
                     except OSError:
                         pass
 
-                process = sandbox.start_process(command, cwd=normalized_cwd)
+                process = sandbox.start_process(command, cwd=cwd)
                 self._managed_processes[key] = {
                     "process_id": process.process_id,
                     "pid": process.pid,

@@ -817,8 +817,10 @@ def test_attachment_picker_runs_outside_the_ui_thread_and_can_be_closed():
     source = (Path(__file__).parents[1] / "src" / "arc" / "code" / "app.py").read_text(encoding="utf-8")
     picker = source.split("class AttachmentScreen", 1)[1].split("class CodingAgentApp", 1)[0]
     browse_handler = picker.split("def on_button_pressed", 1)[1].split("def _browse_file", 1)[0]
-    assert "self._browse_file_worker()" in browse_handler
-    assert "subprocess.run(" not in browse_handler
+    assert 'self._browse_file()' in browse_handler
+    browse_method = picker.split("def _browse_file(self)", 1)[1].split("@work", 1)[0]
+    assert "self._browse_file_worker()" in browse_method
+    assert "subprocess.run(" not in browse_method
     assert "You can still cancel this dialog." in picker
     assert "if not self.is_mounted:" in picker
 

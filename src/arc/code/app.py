@@ -957,6 +957,8 @@ class CodingAgentApp(App[None]):
     #task-hud-stage { width: 16; min-width: 12; height: 1; color: #7dd3fc; text-style: bold; content-align: right middle; }
     #task-capability-status { width: 1fr; height: 2; max-height: 2; color: #94a3b8; padding: 0 1; }
     #task-next-action { height: 1; color: #94a3b8; padding: 0 1; }
+    #tool-access-panel { height: auto; max-height: 10; margin: 0 1; }
+    #tool-access-details { height: auto; max-height: 8; color: #94a3b8; padding: 1 2; }
 
     #stream-header { height: 3; min-height: 3; align-vertical: middle; }
     #stream-marker { width: 2; color: #64748b; }
@@ -1150,6 +1152,8 @@ class CodingAgentApp(App[None]):
                     yield Static("TOOL ACCESS", id="task-hud-tools-label")
                     yield Static("Allowed: list_files · read_file · search_text · write_file · edit_file", id="task-capability-status")
                 yield Static("Next: waiting for a task", id="task-next-action")
+            with Collapsible(title="Full tool access", id="tool-access-panel", collapsed=True):
+                yield Static("Allowed tools will appear here when the task starts.", id="tool-access-details", markup=False)
             with Collapsible(title="Context inspector", id="context-details-panel", collapsed=True):
                 yield Static("No request inspected yet.", id="context-details-value", markup=False)
             # Technical panels remain mounted for diagnostics and compatibility,
@@ -1777,10 +1781,25 @@ class CodingAgentApp(App[None]):
             active_tools=self._visible_tool_names,
             active_capabilities=sorted(self._active_capabilities),
             blocked=self._blocked_capabilities,
-            max_tools=18,
+            max_tools=5,
         )
+        allowed = list(dict.fromkeys(self._visible_tool_names))
+        detail_lines = ["ALLOWED TOOLS"]
+        for offset in range(0, len(allowed), 3):
+            detail_lines.append(" · ".join(allowed[offset:offset + 3]))
+        detail_lines.append("")
+        detail_lines.append(
+            "LOADED CAPABILITIES · " + (", ".join(sorted(self._active_capabilities)) or "base only")
+        )
+        if self._blocked_capabilities:
+            detail_lines.append("BLOCKED")
+            detail_lines.extend(
+                f"{name} · {reason[:180]}"
+                for name, reason in list(self._blocked_capabilities.items())[:8]
+            )
         try:
             self.query_one("#task-capability-status", Static).update(rendered)
+            self.query_one("#tool-access-details", Static).update("\\n".join(detail_lines))
         except Exception:
             pass
 

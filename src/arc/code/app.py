@@ -567,14 +567,18 @@ class CodingAgentApp(App[None]):
             with Vertical(id="chat-scroll"):
                 yield RichLog(id="conversation", wrap=True, markup=False, highlight=False)
                 with Vertical(id="tool-calls-panel"):
-                    with Collapsible(title="Activity · tool calls", id="tool-calls-toggle", collapsed=True):
+                    with Collapsible(title="Activity · Tool Calls", id="tool-calls-toggle", collapsed=True):
                         with Vertical(id="tool-call-feed"):
                             yield Static("No tool calls yet.", id="tool-call-empty", classes="muted")
             with Vertical(id="stream-panel"):
                 with Horizontal(id="stream-header"):
                     yield Static("·", id="stream-marker")
                     yield Static("Ready.", id="stream-status")
-                    yield Static("CTX —", id="context-indicator")
+                    yield Static(
+                        "CTX —",
+                        id="context-indicator",
+                        tooltip="Prompt usage as a percentage of the usable context budget.",
+                    )
                     yield Button("Summarize", id="compact-now")
                     yield Static("OUTPUT", id="stream-kind")
                 yield Static("", id="live-output", markup=False)
@@ -2158,7 +2162,7 @@ class CodingAgentApp(App[None]):
         # Keep the original placeholder mounted. Textual removes children
         # asynchronously, so removing and immediately remounting another
         # widget with the same ID can raise DuplicateIds.
-        self.query_one("#tool-calls-toggle", Collapsible).title = "Activity · tool calls"
+        self.query_one("#tool-calls-toggle", Collapsible).title = "Activity · Tool Calls"
         for child in list(feed.children):
             if child is not empty_state:
                 child.remove()
@@ -2566,6 +2570,10 @@ class CodingAgentApp(App[None]):
         log.write(Text(text, style=color))
 
     def _begin_turn(self, prompt: str) -> None:
+        self._progress_tool_calls = 0
+        self._progress_successful_calls = 0
+        self._progress_recent_steps.clear()
+        self._progress_last_update = time.monotonic()
         self._current_output = ""
         self._current_reasoning = ""
         self.query_one("#reasoning-output", Static).update("No reasoning emitted for this turn.")
@@ -2931,6 +2939,7 @@ class CodingAgentApp(App[None]):
                         "mime": mime,
                         "state": "Ready · waiting to send",
                         "characters": len(extracted),
+                        "preview": " ".join(extracted.split())[:600],
                     })
             self.call_from_thread(self._refresh_attachment_preview)
             self.call_from_thread(
@@ -3624,6 +3633,9 @@ class CodingAgentApp(App[None]):
         lines = [f"FILES · {len(self._attached_files)}"]
         for item in self._attached_files[-4:]:
             lines.append(f"{item['name']} · {item['kind']} · {item['state']}")
+            preview = str(item.get("preview") or "").replace("\n", " ").strip()
+            if preview:
+                lines.append(f"  Preview: {preview[:120]}")
         if len(self._attached_files) > 4:
             lines.append(f"+ {len(self._attached_files) - 4} earlier files")
         widget.update("\n".join(lines))

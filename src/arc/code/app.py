@@ -694,6 +694,7 @@ class CodingAgentApp(App[None]):
         self._base_tool_names: list[str] = []
         self._active_capabilities: set[str] = set()
         self._browser_preflight_cache: tuple[bool, str | None] | None = None
+        self._browser_executable: str | None = None
         self._current_task_goal = ""
         self._current_tool_agent = "MAIN"
         self._plan_mode = False
@@ -1358,20 +1359,44 @@ class CodingAgentApp(App[None]):
             )
             with sync_playwright() as playwright:
                 managed_browser = Path(playwright.chromium.executable_path)
-                if not system_browser and not managed_browser.is_file():
+                candidates: list[tuple[str, str | None]] = []
+                if system_browser:
+                    candidates.append(("system", system_browser))
+                if managed_browser.is_file():
+                    candidates.append(("playwright", str(managed_browser)))
+                if not candidates:
                     self._browser_preflight_cache = (
                         False,
-                        "Playwright is installed, but no host Chromium browser is available. Install Chromium outside the sandbox.",
+                        "Playwright is installed, but neither a usable system Chromium nor managed Playwright Chromium is available.",
                     )
                 else:
-                    # Check actual launchability: an executable can exist yet
-                    # fail in the host environment due to missing libraries.
-                    options = {"headless": True}
-                    if system_browser:
-                        options["executable_path"] = system_browser
-                    browser = playwright.chromium.launch(**options)
-                    browser.close()
-                    self._browser_preflight_cache = (True, None)
+                    launch_errors: list[str] = []
+                    for label, executable in candidates:
+                        browser = None
+                        try:
+                            options = {"headless": True}
+                            if executable:
+                                options["executable_path"] = executable
+                            browser = playwright.chromium.launch(**options)
+                            browser.close()
+                            self._browser_executable = executable
+                            self._browser_preflight_cache = (True, None)
+                            break
+                        except Exception as exc:
+                            launch_errors.append(
+                                f"{label}: {type(exc).__name__}: {str(exc)[:180]}"
+                            )
+                        finally:
+                            if browser is not None:
+                                try:
+                                    browser.close()
+                                except Exception:
+                                    pass
+                    else:
+                        self._browser_preflight_cache = (
+                            False,
+                            "No host Chromium backend could launch. " + " | ".join(launch_errors),
+                        )
         except Exception as exc:
             self._browser_preflight_cache = (
                 False, f"Host browser preflight failed: {type(exc).__name__}: {str(exc)[:240]}"
@@ -1649,13 +1674,16 @@ class CodingAgentApp(App[None]):
             browser = None
             try:
                 with sync_playwright() as playwright:
-                    browser_executable = (
-                        shutil.which("chromium") or shutil.which("chromium-browser")
-                        or shutil.which("google-chrome") or shutil.which("google-chrome-stable")
-                    )
+                    available, reason = self._browser_support()
+                    if not available:
+                        return {
+                            "ok": False, "available": False,
+                            "message": reason,
+                            "next_step": "Do not repeatedly reinstall or relaunch the browser. Ask the user to repair the host browser environment.",
+                        }
                     launch_options = {"headless": True}
-                    if browser_executable:
-                        launch_options["executable_path"] = browser_executable
+                    if self._browser_executable:
+                        launch_options["executable_path"] = self._browser_executable
                     browser = playwright.chromium.launch(**launch_options)
                     page = browser.new_page(
                         viewport={"width": 1440, "height": 900},

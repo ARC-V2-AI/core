@@ -570,6 +570,10 @@ def test_arc_code_browser_tools_share_preflight_and_inspection():
     assert "def _browser_support(" in source
     assert 'shutil.which("chromium")' in source
     assert "playwright.chromium.launch(**options)" in source
+    assert "for label, executable in candidates:" in source
+    assert 'candidates.append(("playwright", str(managed_browser)))' in source
+    assert "No host Chromium backend could launch." in source
+    assert "self._browser_executable = executable" in source
     assert "The browser runs on the host while the development server runs in an isolated sandbox" in source
     assert '"inspect": ["browser_inspect"]' in source
     assert "def browser_screenshot(" not in source

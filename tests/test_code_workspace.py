@@ -467,3 +467,18 @@ def test_context_governor_is_visible_and_manual_compaction_is_wired():
     assert "request_compaction" in text
     assert "compact_now" in text
     assert "compaction_threshold=0.70" in text
+
+
+
+def test_context_indicator_and_compaction_controls_use_sdk_events():
+    source = Path(__file__).parents[1] / "src" / "arc" / "code" / "app.py"
+    text = source.read_text(encoding="utf-8")
+    assert 'id="context-indicator"' in text
+    assert 'id="compact-context"' in text
+    assert 'event_type == "context_usage_updated"' in text
+    assert 'event_type == "context_compaction_fallback"' in text
+    assert "compaction_threshold=0.70" in text
+    assert "def action_compact_context(self)" in text
+    assert "request_compaction" in text
+    assert "compact_now" in text
+    assert 'self._update_context_indicator(data, percentage=percentage)' in text

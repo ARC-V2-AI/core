@@ -1918,7 +1918,9 @@ class CodingAgentApp(App[None]):
         elif event_type == "context_compaction_started":
             self.call_from_thread(self._set_stream_status, "Preparing context", "CONTEXT")
         elif event_type == "context_compaction_completed":
-            self.call_from_thread(self._set_stream_status, "Context ready", "CONTEXT")
+            self.call_from_thread(self._set_stream_status, "Context ready · task continues", "CONTEXT")
+        elif event_type == "context_compaction_fallback":
+            self.call_from_thread(self._set_stream_status, "Context checkpoint saved · deterministic fallback", "WARNING")
         elif event_type == "context_compaction_failed":
             message = str(event.data.get("message") or "Context compaction failed.")
             self.call_from_thread(self._set_stream_status, message[:240], "ERROR")
@@ -3317,9 +3319,9 @@ class CodingAgentApp(App[None]):
         try:
             result = compact_now(overrides)
             if result.get("compacted"):
+                runtime_state = "Runtime context rebuilt" if result.get("runtime_context_reseeded") else "stateless context ready"
                 self._write_log(
-                    f"Context compacted · {result.get('strategy', 'checkpoint')} · "
-                    f"{result.get('archived_messages', 0)} messages archived.",
+                    f"Context compacted · {runtime_state} · task checkpoint preserved.",
                     "#86efac",
                 )
             else:

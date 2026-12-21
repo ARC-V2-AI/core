@@ -2627,6 +2627,8 @@ class CodingAgentApp(App[None]):
                 "safety_margin_tokens": safety_margin,
             })
             percentage = _context_utilization_percentage(context) / 100.0
+            context["utilization"] = None
+            percentage = _context_utilization_percentage(context) / 100.0
             context["utilization"] = percentage
             self._update_context_indicator(context)
             usable_budget = max(1, int(window or 1) - output_reserve - safety_margin)

@@ -783,7 +783,7 @@ def test_file_paste_extraction_supports_local_uri_and_absolute_paths(tmp_path: P
     second = tmp_path / "other.txt"
     first.write_text("a", encoding="utf-8")
     second.write_text("b", encoding="utf-8")
-    pasted = f"{first.as_uri()}\\n{second}\\nhttps://example.com/not-a-file"
+    pasted = f"{first.as_uri()}\n{second}\nhttps://example.com/not-a-file"
     result = _extract_file_paths_from_paste(pasted)
     assert result == [str(first.resolve()), str(second.resolve())]
 

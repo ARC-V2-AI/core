@@ -68,7 +68,7 @@ requires-dist = [
 [[package]]
 name = "arc-v2-inference-client"
 version = "3.4.0"
-source = { git = "https://github.com/ARC-V2-AI/inference-client.git#6b087e848571b0c50fe46d8beebfb803dc1f3a06" }
+source = { git = "https://github.com/ARC-V2-AI/inference-client.git#e3a44d04428f5daed9a6d5b0bd74935c91fea7b5" }
 dependencies = [
     { name = "httpx" },
     { name = "pydantic" },

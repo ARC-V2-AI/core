@@ -1248,10 +1248,23 @@ class CodingAgentApp(App[None]):
         assert self.client is not None
         settings = settings or self._settings()
         tools = self._workspace_tools() + [self._delegate_tool()]
-        return self.client.agent(
+        self._capability_groups = {
+            "execute": ["run_command", "start_process", "process_status", "process_output", "stop_process"],
+            "inspect": ["browser_screenshot", "browser_inspect"],
+            "git": ["git_status", "git_diff"],
+            "ask_user": ["ask_user"],
+            "delegate": ["delegate_to_subagent"],
+            "research": ["web_search"],
+        }
+        self._base_tool_names = [
+            "list_files", "read_file", "search_text", "write_file", "edit_file",
+            "request_capability",
+        ]
+        self._active_capabilities.clear()
+        agent = self.client.agent(
             instructions=MAIN_INSTRUCTIONS,
             tools=tools,
-            max_iterations=8,
+            max_iterations=12,
             max_output_tokens=settings["max_output_tokens"],
             max_tool_call_tokens=settings["max_tool_call_tokens"],
             subagent_context_limit=settings["subagent_context_limit"],
@@ -1260,13 +1273,81 @@ class CodingAgentApp(App[None]):
             reasoning_effort=settings["reasoning_effort"],
             context_overflow="truncate",
             tool_choice="auto",
-            memory=True,
-            memory_namespace="arc-code",
-            memory_limit=5,
-            memory_max_chars=3500,
-            enable_notes=True,
+            # Session checkpoints and the durable transcript remain external.
+            # Do not inject global memory identity or reminder tools at bootstrap.
+            memory=False,
+            enable_notes=False,
             trace_callback=lambda event: self._trace_callback("MAIN", event),
         )
+        agent.set_available_tools(self._base_tool_names)
+        return agent
+
+    def _browser_support(self) -> tuple[bool, str | None]:
+        """Check host-side Playwright and its managed Chromium without touching the sandbox."""
+        if self._browser_preflight_cache is not None:
+            return self._browser_preflight_cache
+        try:
+            from playwright.sync_api import sync_playwright
+        except ImportError:
+            self._browser_preflight_cache = (
+                False,
+                "Host Playwright is not installed. Install ARC Core's optional browser extra and its Chromium browser outside the sandbox.",
+            )
+            return self._browser_preflight_cache
+        try:
+            with sync_playwright() as playwright:
+                executable = Path(playwright.chromium.executable_path)
+            if not executable.is_file():
+                self._browser_preflight_cache = (
+                    False,
+                    "Playwright is installed, but its Chromium browser is missing on the host. Install Chromium outside the sandbox.",
+                )
+            else:
+                self._browser_preflight_cache = (True, None)
+        except Exception as exc:
+            self._browser_preflight_cache = (
+                False, f"Host browser preflight failed: {type(exc).__name__}: {str(exc)[:240]}"
+            )
+        return self._browser_preflight_cache
+
+    def _reset_tool_capabilities(self) -> None:
+        """Return to the minimal bootstrap surface after each user task."""
+        if self.main_agent is None or not self._base_tool_names:
+            return
+        try:
+            self.main_agent.set_available_tools(self._base_tool_names)
+        finally:
+            self._active_capabilities.clear()
+            self._set_task_hud_stage("READY")
+
+    def _set_task_hud_stage(self, stage: str) -> None:
+        try:
+            self.query_one("#task-hud-stage", Static).update(stage[:24].upper())
+        except Exception:
+            pass
+
+    def _update_task_hud(self, goal: str | None = None, stage: str | None = None) -> None:
+        if goal is not None:
+            self._current_task_goal = " ".join(str(goal).split())[:110]
+        active = {}
+        if self.main_agent is not None:
+            candidate = getattr(self.main_agent, "task_state", {}).get("active_task", {})
+            if isinstance(candidate, dict):
+                active = candidate
+        if not self._current_task_goal:
+            self._current_task_goal = str(active.get("goal") or "No active task")[:110]
+        next_action = str(active.get("next_action") or "").strip()
+        label = self._current_task_goal
+        if next_action and label != "No active task":
+            label = f"{label} · Next: {next_action}"
+        try:
+            self.query_one("#task-hud-goal", Static).update(label[:180])
+        except Exception:
+            pass
+        if stage is not None:
+            self._set_task_hud_stage(stage)
+        elif active.get("status") == "completed":
+            self._set_task_hud_stage("DONE")
 
     def _workspace_tools(self, *, read_only: bool = False) -> list[Any]:
         @tool
@@ -1870,12 +1951,71 @@ class CodingAgentApp(App[None]):
             except Exception as exc:
                 return {"ok": False, "error": type(exc).__name__, "message": str(exc)[:400]}
 
+        @tool
+        def ask_user(spec: dict[str, Any]) -> dict[str, Any]:
+            """Ask the user one concise blocking question using a small typed form."""
+            future: Future[dict[str, Any] | None] = Future()
+            screen = UserQuestionScreen(spec)
+
+            def complete(answer: dict[str, Any] | None) -> None:
+                if not future.done():
+                    future.set_result(answer)
+
+            def present() -> None:
+                self._set_stream_status("Waiting for your input", "USER")
+                self.push_screen(screen, callback=complete)
+
+            self.call_from_thread(present)
+            answer = future.result()
+            if answer is None:
+                return {"ok": False, "cancelled": True, "message": "The user cancelled this question."}
+            return {"ok": True, "answers": answer}
+
+        @tool
+        def request_capability(
+            capability: Literal["execute", "inspect", "git", "ask_user", "delegate", "research"]
+        ) -> dict[str, Any]:
+            """Ask ARC to expose one capability for the current task phase. Available groups: execute, inspect, git, ask_user, delegate, research."""
+            group = self._capability_groups.get(capability, [])
+            if not group:
+                return {"ok": False, "message": f"Unknown or empty capability group: {capability}"}
+            if capability == "execute" and self._plan_mode:
+                return {"ok": False, "available": False, "message": "Execution is disabled in Plan mode. Stay read-only or ask the user to switch modes."}
+            if capability == "research" and not bool(self._current_settings.get("share_network", False)):
+                return {"ok": False, "available": False, "message": "Research requires the Network toggle to be enabled. Do not retry network tools while it is disabled."}
+            if capability == "inspect":
+                available, reason = self._browser_support()
+                if not available:
+                    return {
+                        "ok": False, "available": False, "capability": capability,
+                        "message": reason,
+                        "next_step": "Do not try to install browser packages in the sandbox. Continue with static checks or ask the user to install the host browser extra.",
+                    }
+            if self._current_settings.get("tool_strategy") == "programmatic":
+                return {"ok": False, "available": False, "message": "In-turn capability activation requires Native tools. Switch Tool Strategy to Native tools; do not retry using programmatic mode."}
+            try:
+                self.main_agent.enable_tools(group)
+            except Exception as exc:
+                return {"ok": False, "message": f"Capability activation failed: {type(exc).__name__}: {str(exc)[:240]}"}
+            self._active_capabilities.add(capability)
+            network_note = (
+                " Local preview of sandbox processes may also require the Network toggle."
+                if capability == "inspect" and not bool(self._current_settings.get("share_network", False))
+                else ""
+            )
+            self.call_from_thread(self._set_task_hud_stage, capability)
+            return {
+                "ok": True, "capability": capability, "enabled_tools": group,
+                "message": f"Capability {capability} is enabled for this task phase.{network_note}",
+            }
+
         tools = [list_files, read_file, search_text, web_search, git_status, git_diff]
         if read_only:
             return tools
         return tools + [
             write_file, edit_file, run_command, start_process, process_status,
             process_output, stop_process, browser_screenshot, browser_inspect,
+            ask_user, request_capability,
         ]
 
     def _delegate_tool(self):

@@ -62,6 +62,7 @@ from textual.widgets import (
 )
 
 from arc_v2_inference_client import AgentEvent, InferenceClient, StreamEvent, tool
+from arc_v2_util.constants import Constant
 from arc.code.completion import completion_blocker
 from arc.code.capabilities import (
     capability_embedding_texts, format_capability_catalog,
@@ -75,7 +76,9 @@ from arc.code.workspace import (
     is_sensitive_path, resolve_workspace_path, unified_file_diff,
 )
 
-DEFAULT_URL = os.getenv("ARC_RUNTIME_URL", "http://127.0.0.1:7842")
+ARC_RUNTIME_URL = Constant(default="http://127.0.0.1:7842")
+ARC_RUNTIME_N_CTX = Constant(default=16_384, type=int)
+DEFAULT_URL = str(ARC_RUNTIME_URL)
 MAX_READ_CHARS = 16_000
 MAX_TOOL_OUTPUT = 8_000
 MAX_ACTIVITY_ITEMS = 80
@@ -296,7 +299,7 @@ def _validate_workspace_text(path: Path, content: str) -> dict[str, Any]:
 def _env_context_limit() -> int:
     """Read the requested context default; runtime status remains authoritative."""
     try:
-        return max(256, int(os.getenv("ARC_RUNTIME_N_CTX", "16384")))
+        return max(256, int(ARC_RUNTIME_N_CTX.value))
     except (TypeError, ValueError):
         return 16_384
 

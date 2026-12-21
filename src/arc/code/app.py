@@ -372,6 +372,10 @@ class CodingAgentApp(App[None]):
     #topbar { height: 3; min-height: 3; align-vertical: middle; }
     #project-label { width: 1fr; color: #dce5f2; text-style: bold; content-align: left middle; }
     #execution-mode { width: 23; }
+    #settings-button { width: 12; margin-right: 1; }
+    #stop { display: none; min-width: 12; }
+    #side-pane { height: auto; max-height: 55%; overflow-y: auto; border: round #26364a; padding: 1; }
+    #tool-calls-toggle { height: auto; min-height: 1; }
     #tool-strategy { width: 22; }
     #shell-label, #network-label { width: auto; color: #9badc3; content-align: center middle; margin-left: 1; }
     #allow-shell, #share-network { width: 7; }
@@ -418,6 +422,10 @@ class CodingAgentApp(App[None]):
         self._voice_recording: subprocess.Popen | None = None
         self._voice_recording_path: Path | None = None
         self._attachment_busy = False
+        self._attachment_lock = threading.Lock()
+        self._attachment_workers = 0
+        self._cancel_requested = threading.Event()
+        self._voice_language = "de"
         self.model_name = "connecting"
         self._requested_context_limit = _env_context_limit()
         self.context_capacity = self._requested_context_limit
@@ -466,6 +474,7 @@ class CodingAgentApp(App[None]):
         with Vertical(id="main-pane"):
             with Horizontal(id="topbar"):
                 yield Static(f"ARC  /  {self.workspace.name}", id="project-label")
+                yield Button("Settings", id="settings-button")
                 yield Select(
                     [("Auto · sandbox", "work"), ("Ask before actions", "build"), ("Plan", "plan")],
                     value="work", id="execution-mode", allow_blank=False,
@@ -487,9 +496,9 @@ class CodingAgentApp(App[None]):
             with Vertical(id="chat-scroll"):
                 yield RichLog(id="conversation", wrap=True, markup=False, highlight=False)
                 with Vertical(id="tool-calls-panel"):
-                    yield Static("TOOL CALLS", id="tool-call-heading")
-                    with Vertical(id="tool-call-feed"):
-                        yield Static("No tool calls yet.", id="tool-call-empty", classes="muted")
+                    with Collapsible(title="Activity · tool calls", id="tool-calls-toggle", collapsed=True):
+                        with Vertical(id="tool-call-feed"):
+                            yield Static("No tool calls yet.", id="tool-call-empty", classes="muted")
             with Vertical(id="stream-panel"):
                 with Horizontal(id="stream-header"):
                     yield Static("·", id="stream-marker")
@@ -516,6 +525,7 @@ class CodingAgentApp(App[None]):
                 yield TextArea("", id="prompt", show_line_numbers=False, soft_wrap=True)
                 with Horizontal(id="buttons"):
                     yield Button("Send  Ctrl+Enter", id="send", variant="primary")
+                    yield Button("Stop", id="stop", variant="error")
                     yield Button("New session", id="clear")
                     yield Button("Refresh runtime", id="refresh")
                     yield Button("Quit", id="quit", variant="error")
@@ -557,6 +567,8 @@ class CodingAgentApp(App[None]):
                               ("Medium", "medium"), ("High", "high")],
                              value="medium", id="reasoning-effort", allow_blank=False)
                 yield Static("Effort is a request-level hint.", id="reasoning-description")
+                yield Switch(value=False, id="show-reasoning", tooltip="Show the reasoning text emitted by the local model when available.")
+                yield Select([("Automatic language", "auto"), ("German", "de"), ("English", "en")], value="de", id="voice-language", allow_blank=False)
                 yield Input(value="8192", id="max-tool-call")
                 yield Switch(value=True, id="shell-row")
                 yield Static("ON", id="shell-state")
@@ -756,6 +768,14 @@ class CodingAgentApp(App[None]):
             "share-network": "network-state",
         }
         status_id = status_ids.get(switch_id or "")
+        if switch_id == "show-reasoning":
+            panel = self.query_one("#reasoning-panel", Collapsible)
+            panel.display = bool(event.value)
+            panel.collapsed = not bool(event.value)
+            if event.value:
+                self.query_one("#reasoning-output", Static).update(
+                    self._current_reasoning or "No reasoning emitted for this turn."
+                )
         if status_id is not None:
             status = self.query_one(f"#{status_id}", Static)
             status.update("ON" if event.value else "OFF")
@@ -797,6 +817,8 @@ class CodingAgentApp(App[None]):
             return
         if widget_id == "approval-mode":
             self._update_approval_description()
+        elif widget_id == "voice-language":
+            self._voice_language = str(event.value or "de")
         elif widget_id == "reasoning-effort":
             descriptions = {
                 "auto": "Follow the model's native template behavior.",
@@ -2114,7 +2136,8 @@ class CodingAgentApp(App[None]):
         self._current_reasoning += chunk
         self.query_one("#reasoning-output", Static).update(self._current_reasoning[-6_000:])
         panel = self.query_one("#reasoning-panel", Collapsible)
-        if panel.collapsed and self._current_reasoning:
+        if self.query_one("#show-reasoning", Switch).value:
+            panel.display = True
             panel.collapsed = False
         self._set_stream_status("Thinking · model reasoning", "THINKING")
 
@@ -2210,6 +2233,8 @@ class CodingAgentApp(App[None]):
         self._set_stream_status("Thinking · preparing context", "THINKING")
         self._set_agent_state("MAIN", "INSPECTING CONTEXT")
         self.query_one("#send", Button).disabled = True
+        self.query_one("#stop", Button).display = True
+        self.query_one("#stop", Button).disabled = False
         self.query_one("#prompt", TextArea).disabled = True
         for selector in (
             "#max-output",
@@ -2231,7 +2256,7 @@ class CodingAgentApp(App[None]):
         if accumulated:
             self._set_stream_status("Writing response", "RESPONSE")
 
-    def _end_turn(self, result: str, error: str | None = None) -> None:
+    def _end_turn(self, result: str, error: str | None = None, *, cancelled: bool = False) -> None:
         from rich.markdown import Markdown
         from rich.text import Text
 
@@ -2244,11 +2269,16 @@ class CodingAgentApp(App[None]):
         if error:
             label = "TASK NOT VERIFIED" if result else "REQUEST FAILED"
             log.write(Text(f"{label} · {error}", style="bold #fca5a5"))
+        elif cancelled:
+            log.write(Text("TASK STOPPED · generation was interrupted by the user", style="bold #fbbf24"))
         self.query_one("#live-output", Static).update("Ready for the next task.")
         self._set_stream_status(
-            "Task failed · inspect the conversation" if error else "Task completed",
-            "ERROR" if error else "DONE",
+            "Task interrupted" if cancelled else ("Task failed · inspect the conversation" if error else "Task completed"),
+            "CANCELLED" if cancelled else ("ERROR" if error else "DONE"),
         )
+        self.query_one("#stop", Button).display = False
+        self.query_one("#stop", Button).disabled = False
+        self.query_one("#send", Button).display = True
         self.query_one("#send", Button).disabled = False
         self.query_one("#prompt", TextArea).disabled = False
         for selector in (
@@ -2385,7 +2415,13 @@ class CodingAgentApp(App[None]):
     def _run_prompt_worker(self, prompt: str, settings: dict[str, Any]) -> None:
         try:
             self.call_from_thread(self._begin_turn, prompt)
+            if self._cancel_requested.is_set():
+                self.call_from_thread(self._end_turn, "", cancelled=True)
+                return
             self._inspect_context("MAIN", self.main_agent, prompt, settings)
+            if self._cancel_requested.is_set():
+                self.call_from_thread(self._end_turn, "", cancelled=True)
+                return
             output: list[str] = []
             self.call_from_thread(self._set_agent_state, "MAIN", "GENERATING")
             if settings.get("execution_mode") == "work":
@@ -2448,12 +2484,17 @@ class CodingAgentApp(App[None]):
             last_result = self.main_agent.last_result
             result = last_result.text if last_result is not None else "".join(output).strip()
             blocker = completion_blocker(last_result)
-            if blocker:
+            if self._cancel_requested.is_set() or bool(getattr(self.main_agent, "cancelled", False)):
+                self.call_from_thread(self._end_turn, result, cancelled=True)
+            elif blocker:
                 self.call_from_thread(self._end_turn, result, blocker)
             else:
                 self.call_from_thread(self._end_turn, result)
         except Exception as exc:
-            self.call_from_thread(self._end_turn, "", str(exc))
+            if self._cancel_requested.is_set():
+                self.call_from_thread(self._end_turn, "", cancelled=True)
+            else:
+                self.call_from_thread(self._end_turn, "", str(exc))
         finally:
             try:
                 self.main_agent.save(title=f"ARC Code · {self.workspace.name}")
@@ -2461,9 +2502,10 @@ class CodingAgentApp(App[None]):
                 self.call_from_thread(self._write_log, f"Session save warning: {exc}", "#fbbf24")
             self._busy = False
 
-    @work(thread=True, exclusive=True, group="attachment")
+    @work(thread=True, group="attachment")
     def _attach_file_worker(self, path: str) -> None:
-        self._attachment_busy = True
+        with self._attachment_lock:
+            self._attachment_workers += 1
         try:
             target = self._resolve_attachment_path(path)
             if is_sensitive_path(target):
@@ -2490,9 +2532,10 @@ class CodingAgentApp(App[None]):
                 + (f"\nWarnings: {'; '.join(map(str, warnings))}" if warnings else "")
                 + "\n[END ATTACHMENT]\n"
             )
-            self._pending_attachment_context = (
-                self._pending_attachment_context + block
-            )[-24_000:]
+            with self._attachment_lock:
+                self._pending_attachment_context = (
+                    self._pending_attachment_context + block
+                )[-24_000:]
             self.call_from_thread(
                 self._write_log, f"Attached {target.name} · {kind}", "#93c5fd"
             )
@@ -2503,7 +2546,8 @@ class CodingAgentApp(App[None]):
                 "#fca5a5",
             )
         finally:
-            self._attachment_busy = False
+            with self._attachment_lock:
+                self._attachment_workers = max(0, self._attachment_workers - 1)
 
     def _toggle_voice_recording(self) -> None:
         process = self._voice_recording
@@ -2551,7 +2595,6 @@ class CodingAgentApp(App[None]):
             self._write_log(f"Could not start microphone recording: {exc}", "#fca5a5")
             return
         self._voice_recording_path = path
-        self._attachment_busy = True
         button = self.query_one("#record-voice", Button)
         button.label = "Stop"
         button.variant = "error"
@@ -2583,7 +2626,8 @@ class CodingAgentApp(App[None]):
             self.call_from_thread(
                 self._set_stream_status, "Transcribing voice with local Moonshine STT", "THINKING"
             )
-            transcription = self.client.audio.transcribe(path)
+            language = self._voice_language if self._voice_language != "auto" else None
+            transcription = self.client.audio.transcribe(path, language=language)
             transcript = transcription.text.strip()
             if not transcript:
                 self.call_from_thread(
@@ -2610,7 +2654,6 @@ class CodingAgentApp(App[None]):
                     path.unlink(missing_ok=True)
                 except OSError:
                     pass
-            self._attachment_busy = False
             self.call_from_thread(self._reset_voice_record_button)
 
     def _insert_transcribed_text(self, transcript: str) -> None:
@@ -3019,25 +3062,48 @@ class CodingAgentApp(App[None]):
         prompt = prompt_widget.text.strip()
         if not prompt:
             return
-        if self._attachment_busy:
-            self._write_log("An attachment is still being processed. Send the task when it finishes.", "#fbbf24")
+        with self._attachment_lock:
+            attachments_pending = self._attachment_workers > 0
+        if attachments_pending:
+            self._write_log("An attachment is still being processed. Send again when processing finishes.", "#fbbf24")
             return
         prompt_widget.clear()
+        self._cancel_requested.clear()
+        reset_cancel = getattr(self.main_agent, "reset_cancellation", None)
+        if callable(reset_cancel):
+            reset_cancel()
         if prompt.startswith("/") and self._handle_command(prompt):
             return
-        if self._pending_attachment_context:
+        with self._attachment_lock:
+            attachment_context = self._pending_attachment_context
+            self._pending_attachment_context = ""
+        if attachment_context:
             prompt = (
                 "Use the following attached workspace file context as source material. "
                 "For edits, reopen the original file with read_file before changing it.\n"
-                + self._pending_attachment_context + "\nUSER REQUEST:\n" + prompt
+                + attachment_context + "\nUSER REQUEST:\n" + prompt
             )
-            self._pending_attachment_context = ""
         self._current_settings = self._settings()
         self._plan_mode = self._current_settings["execution_mode"] == "plan"
         self._work_only = self._current_settings["execution_mode"] == "work"
-        self.main_agent.max_iterations = 12 if self._work_only else 8
+        self.main_agent.max_iterations = 18 if self._work_only else 10
         self._busy = True
         self._run_prompt_worker(prompt, dict(self._current_settings))
+
+    def action_cancel_task(self) -> None:
+        if not self._busy:
+            return
+        self._cancel_requested.set()
+        cancel = getattr(self.main_agent, "cancel", None)
+        if callable(cancel):
+            cancel()
+        self.query_one("#stop", Button).disabled = True
+        self._set_stream_status("Stopping agent · closing the active request", "CANCELLED")
+
+    def action_toggle_settings(self) -> None:
+        pane = self.query_one("#side-pane", Vertical)
+        pane.display = not pane.display
+        self.query_one("#settings-button", Button).label = "Close settings" if pane.display else "Settings"
 
     def action_clear_history(self) -> None:
         if self._busy:
@@ -3053,17 +3119,15 @@ class CodingAgentApp(App[None]):
     def _on_attachment_selected(self, path: str | None) -> None:
         if not path:
             return
-        if self._attachment_busy:
-            self._write_log("Wait for the current attachment to finish first.", "#fbbf24")
-            return
         self._attach_file_worker(path)
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         if event.button.id == "attach-file":
-            if self._attachment_busy:
-                self._write_log("Wait for the current attachment to finish first.", "#fbbf24")
-                return
             self.push_screen(AttachmentScreen(), callback=self._on_attachment_selected)
+        elif event.button.id == "settings-button":
+            self.action_toggle_settings()
+        elif event.button.id == "stop":
+            self.action_cancel_task()
         elif event.button.id == "record-voice":
             self._toggle_voice_recording()
         elif event.button.id == "send":

@@ -78,3 +78,43 @@ def test_shared_legacy_log_is_filtered_by_service_name():
     record = logs.LogRecord(datetime(2026, 12, 21, 11, 30), "INFO", "inference-runtime", ["line"])
     assert logs._record_matches(record, level=None, since=None, service="inference-runtime", shared_file=True)
     assert not logs._record_matches(record, level=None, since=None, service="memory", shared_file=True)
+
+
+
+def test_socket_log_request_uses_a_real_newline(tmp_path, monkeypatch):
+    import asyncio
+    import json
+
+    async def run():
+        observed = []
+
+        async def handler(reader, writer):
+            line = await asyncio.wait_for(reader.readline(), timeout=1.0)
+            observed.append(line)
+            writer.write(b'{"ok":true,"type":"begin","files":0}\n')
+            writer.write(b'{"ok":true,"type":"end","files":0}\n')
+            await writer.drain()
+            writer.close()
+            await writer.wait_closed()
+
+        socket_path = tmp_path / "arc.sock"
+        monkeypatch.setattr(logs, "CONTROL_SOCKET", socket_path)
+        server = await asyncio.start_unix_server(handler, path=str(socket_path))
+        try:
+            connected = await logs._show_logs_from_socket(
+                lines=10, follow=False, service=None, level=None, since=None
+            )
+        finally:
+            server.close()
+            await server.wait_closed()
+
+        assert connected is True
+        assert len(observed) == 1
+        assert observed[0].endswith(b"\n")
+        assert not observed[0].endswith(b"\\n")
+        request = json.loads(observed[0])
+        assert request["command"] == "logs"
+        assert request["lines"] == 10
+        assert request["follow"] is False
+
+    asyncio.run(run())

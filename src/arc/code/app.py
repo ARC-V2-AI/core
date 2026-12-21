@@ -1356,8 +1356,11 @@ class CodingAgentApp(App[None]):
         """Return to the minimal bootstrap surface after each user task."""
         if self.main_agent is None or not self._base_tool_names:
             return
+        base = list(self._base_tool_names)
+        if self._plan_mode:
+            base = ["list_files", "read_file", "search_text", "request_capability"]
         try:
-            self.main_agent.set_available_tools(self._base_tool_names)
+            self.main_agent.set_available_tools(base)
         finally:
             self._active_capabilities.clear()
             try:
@@ -3138,6 +3141,13 @@ class CodingAgentApp(App[None]):
     @work(thread=True, exclusive=True, group="agent")
     def _run_prompt_worker(self, prompt: str, settings: dict[str, Any]) -> None:
         try:
+            # Every user turn begins with the minimal surface. Phases opt into
+            # extra capabilities through request_capability only when needed.
+            base = list(self._base_tool_names)
+            if self._plan_mode:
+                base = ["list_files", "read_file", "search_text", "request_capability"]
+            self.main_agent.set_available_tools(base)
+            self._active_capabilities.clear()
             self.call_from_thread(self._begin_turn, prompt)
             if self._cancel_requested.is_set():
                 self.call_from_thread(self._end_turn, "", cancelled=True)
@@ -3220,6 +3230,10 @@ class CodingAgentApp(App[None]):
             else:
                 self.call_from_thread(self._end_turn, "", str(exc))
         finally:
+            try:
+                self._reset_tool_capabilities()
+            except Exception as exc:
+                self.call_from_thread(self._write_log, f"Capability reset warning: {exc}", "#fbbf24")
             try:
                 self.main_agent.save(title=f"ARC Code · {self.workspace.name}")
             except Exception as exc:

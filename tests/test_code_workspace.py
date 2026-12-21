@@ -848,6 +848,8 @@ def test_topbar_controls_have_readable_height_and_compact_responsive_layout():
     source = (Path(__file__).parents[1] / "src" / "arc" / "code" / "app.py").read_text(encoding="utf-8")
     assert "#topbar Select { height: 3; min-height: 3;" in source
     assert "#topbar Button {" in source
-    assert "@media (max-width: 110)" in source
-    assert "@media (max-width: 88)" in source
+    assert 'HORIZONTAL_BREAKPOINTS = [(0, "-normal"), (100, "-wide"), (140, "-very-wide")]' in source
+    assert "Screen.-wide {" in source
+    assert "Screen.-normal {" in source
+    assert "@media (max-width:" not in source
     assert "#allow-shell, #share-network { width: 6; height: 3;" in source

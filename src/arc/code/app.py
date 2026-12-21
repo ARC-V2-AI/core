@@ -586,7 +586,7 @@ class CodingAgentApp(App[None]):
                     yield Static("No context handoff has occurred.", id="subagent-context-details", markup=False)
         with Vertical(id="settings-overlay-host"):
             with Vertical(id="settings-drawer"):
-                    yield Static("ADVANCED SETTINGS", id="settings-title")
+                yield Static("ADVANCED SETTINGS", id="settings-title")
                 yield Static("TASK MODE", id="settings-task-heading")
                 yield Static("TASK", id="prompt-mode-label")
                 yield Static("Auto mode", id="execution-mode-description")

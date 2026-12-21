@@ -2067,30 +2067,27 @@ class CodingAgentApp(App[None]):
             pass
 
     def _update_task_hud(self, goal: str | None = None, stage: str | None = None) -> None:
-        if goal is not None:
-            self._current_task_goal = " ".join(str(goal).split())[:110]
         active: dict[str, Any] = {}
         if self.main_agent is not None:
             state = getattr(self.main_agent, "task_state", {})
             candidate = state.get("active_task", {}) if isinstance(state, dict) else {}
             if isinstance(candidate, dict):
                 active = candidate
-        if not self._current_task_goal:
-            self._current_task_goal = str(active.get("goal") or "No active task")[:110]
-        active_goal = " ".join(str(active.get("goal") or "").split())[:110]
-        checkpoint_matches = bool(active_goal and active_goal == self._current_task_goal)
-        next_action = str(active.get("next_action") or "").strip() if checkpoint_matches else ""
-        label = self._current_task_goal
-        if next_action and label != "No active task":
-            label = f"{label} · Next: {next_action}"
-        try:
-            self.query_one("#task-hud-goal", Static).update(label[:180])
-        except Exception:
-            pass
-        if stage is not None:
-            self._set_task_hud_stage(stage)
-        elif checkpoint_matches and active.get("status") == "completed":
-            self._set_task_hud_stage("DONE")
+        if goal is not None and not active.get("goal"):
+            active["goal"] = " ".join(str(goal).split())[:400]
+        self._current_task_goal = " ".join(
+            str(active.get("goal") or goal or self._current_task_goal or "No active task").split()
+        )[:180]
+        self.query_one("#task-hud-goal", Static).update(self._current_task_goal)
+        phase = stage or str(active.get("phase") or self._current_task_phase or "ready")
+        self._current_task_phase = str(phase).casefold()
+        self._set_task_hud_stage(format_task_phase(self._current_task_phase))
+        next_action = str(active.get("next_action") or "").strip()
+        self.query_one("#task-next-action", Static).update(
+            ("Next: " + next_action)[:180]
+            if next_action else "Next: no checkpoint action recorded"
+        )
+        self._update_capability_view()
 
     def _workspace_tools(self, *, read_only: bool = False) -> list[Any]:
         @tool
@@ -3268,16 +3265,40 @@ class CodingAgentApp(App[None]):
                 "CONTEXT",
             )
         elif event_type == "task_checkpoint_updated":
-            goal = str((event.data or {}).get("goal") or "")
-            self.call_from_thread(self._update_task_hud, goal or None, "WORKING")
+            data = dict(event.data or {})
+            goal = str(data.get("goal") or "")
+            phase = str(data.get("phase") or "understand")
+            self.call_from_thread(self._update_task_hud, goal or None, phase)
             self.call_from_thread(self._set_stream_status, "Task checkpoint saved", "CONTEXT")
+        elif event_type == "task_phase_changed":
+            data = dict(event.data or {})
+            phase = str(data.get("phase") or "implement")
+            next_action = str(data.get("next_action") or "")
+            self.call_from_thread(
+                self._apply_task_phase, phase,
+                next_action=next_action or None,
+                reason=str(data.get("reason") or ""),
+            )
+            self.call_from_thread(
+                self._set_stream_status, f"Task phase · {format_task_phase(phase)}", "TASK"
+            )
+        elif event_type == "task_focus_guard_triggered":
+            data = dict(event.data or {})
+            reason = str(data.get("reason") or data.get("message") or "Repeated failure path blocked.")
+            self.call_from_thread(
+                self._apply_task_phase, "blocked",
+                next_action="Ask the user or choose a genuinely different approach.",
+                reason=reason,
+            )
+            self.call_from_thread(
+                self._set_stream_status, "Focus Guard · repeated failed path blocked", "WARNING"
+            )
         elif event_type == "tool_surface_changed":
             names = list((event.data or {}).get("available_tools") or [])
-            visible = ", ".join(str(name) for name in names[:4])
+            visible = ", ".join(str(name) for name in names[:6])
+            self.call_from_thread(self._update_capability_view, names)
             self.call_from_thread(
-                self._set_stream_status,
-                f"Capabilities ready · {visible}"[:100],
-                "CAPABILITY",
+                self._set_stream_status, f"Allowed tools updated · {visible}"[:100], "CAPABILITY"
             )
         elif event_type == "context_manual_compaction_requested":
             self.call_from_thread(self._set_stream_status, "Compaction queued · waiting for a safe boundary", "CONTEXT")
@@ -3594,6 +3615,16 @@ class CodingAgentApp(App[None]):
         data = dict(event.data or {})
         if event.type == "tool_call_started":
             name = str(data.get("name", "tool"))
+            arguments = data.get("arguments") or {}
+            phase = phase_for_tool(name, arguments if isinstance(arguments, dict) else {})
+            if agent_name == "MAIN" and phase:
+                setter = getattr(self.main_agent, "set_task_phase", None)
+                if callable(setter):
+                    setter(phase, next_action=f"Complete {name}", reason=f"Started {name}")
+                self.call_from_thread(
+                    self._apply_task_phase, phase,
+                    next_action=f"Complete {name}", reason=f"Started {name}",
+                )
             call_id = str(data.get("call_id") or f"{agent_name}-{time.time_ns()}")
             if name == "read_file":
                 arguments = data.get("arguments") or {}
@@ -3616,6 +3647,8 @@ class CodingAgentApp(App[None]):
             })
         elif event.type == "tool_call_completed":
             name = str(data.get("name", "tool"))
+            if agent_name == "MAIN" and not bool(data.get("success", False)):
+                self.call_from_thread(self._set_stream_status, f"Tool failed · {name}", "WARNING")
             call_id = str(data.get("call_id") or "")
             self.call_from_thread(
                 self._upsert_tool_call, call_id, agent_name, name,
@@ -3794,8 +3827,6 @@ class CodingAgentApp(App[None]):
             "#approval-mode",
             "#reasoning-effort",
             "#max-tool-call",
-            "#allow-shell",
-            "#share-network",
         ):
             self.query_one(selector).disabled = True
 
@@ -4039,10 +4070,28 @@ class CodingAgentApp(App[None]):
             if self._cancel_requested.is_set():
                 self.call_from_thread(self._end_turn, "", cancelled=True)
                 return
-            self.call_from_thread(self._set_stream_status, "Preparing task capabilities", "CAPABILITY")
+            self.call_from_thread(self._set_stream_status, "Discovering task capabilities", "CAPABILITY")
+            phase_setter = getattr(self.main_agent, "set_task_phase", None)
+            if callable(phase_setter):
+                phase_setter("discover", next_action="Select the smallest relevant capability set", reason="Task preflight")
+            self.call_from_thread(
+                self._apply_task_phase, "discover",
+                next_action="Select the smallest relevant capability set",
+                reason="Task preflight",
+            )
             preloaded, unavailable = self._preflight_capabilities(prompt, settings)
             capability_map = self._capability_map_prompt(settings, preloaded, unavailable)
-            task_prompt = capability_map + "\n\nUSER TASK:\n" + prompt
+            selected_skills = select_skills(prompt, limit=2)
+            skill_guidance = format_skill_guidance(selected_skills)
+            if selected_skills:
+                self.call_from_thread(
+                    self._write_log, f"Skills loaded · {', '.join(selected_skills)}", "#7dd3fc"
+                )
+            task_prompt = (
+                capability_map
+                + ("\n\n" + skill_guidance if skill_guidance else "")
+                + "\n\nUSER TASK:\n" + prompt
+            )
             if preloaded:
                 self.call_from_thread(
                     self._set_stream_status,
@@ -4068,7 +4117,7 @@ class CodingAgentApp(App[None]):
                     "changes, write_file for new files, then validate and test. Shell runs inside the SDK "
                     "Bubblewrap sandbox; network is " +
                     ("shared with host" if settings.get("share_network") else "disabled") +
-                    ". Work autonomously; do not ask questions unless blocked by a real user decision. "
+                    ". Work autonomously without routine approvals. If a real blocker remains, use the always-available ask_user tool, even in Auto mode; never loop on unavailable capabilities or failed dependency installs. "
                     "Return a concise verified summary.\n\n" + task_prompt
                 )
             elif self._plan_mode:

@@ -852,4 +852,4 @@ def test_topbar_controls_have_readable_height_and_compact_responsive_layout():
     assert "Screen.-wide {" in source
     assert "Screen.-normal {" in source
     assert "@media (max-width:" not in source
-    assert "#allow-shell, #share-network { width: 6; height: 3;" in source
+    assert "#allow-shell, #share-network { width: auto; min-width: 7; height: auto; min-height: 3;" in source

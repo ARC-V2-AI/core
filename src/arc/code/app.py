@@ -1622,6 +1622,9 @@ class CodingAgentApp(App[None]):
             self.main_agent.set_available_tools(base)
         finally:
             self._active_capabilities.clear()
+            self._blocked_capabilities.clear()
+            self._visible_tool_names = list(base)
+            self.call_from_thread(self._update_capability_view, base)
 
     def _capability_unavailable_reason(
         self, capability: str, settings: dict[str, Any] | None = None
@@ -3399,6 +3402,13 @@ class CodingAgentApp(App[None]):
             name = str(data.get("name", "tool"))
             arguments = data.get("arguments") or {}
             phase = phase_for_tool(name, arguments if isinstance(arguments, dict) else {})
+            current_phase = str(self._current_task_phase or "ready")
+            # Do not let a routine read during implementation or verification
+            # roll the task HUD backwards to the initial Understand phase.
+            if phase == "understand" and current_phase not in {"ready", "understand", "discover"}:
+                phase = None
+            if phase == "discover" and current_phase in {"implement", "setup", "test", "preview", "verify"}:
+                phase = None
             if agent_name == "MAIN" and phase:
                 setter = getattr(self.main_agent, "set_task_phase", None)
                 if callable(setter):
@@ -3645,7 +3655,34 @@ class CodingAgentApp(App[None]):
             "Task interrupted" if cancelled else ("Task failed · inspect the conversation" if error else "Task completed"),
             "CANCELLED" if cancelled else ("ERROR" if error else "DONE"),
         )
-        self._update_task_hud(stage="STOPPED" if cancelled else ("BLOCKED" if error else "DONE"))
+        if self.main_agent is not None:
+            task_state = getattr(self.main_agent, "task_state", {})
+            active = task_state.get("active_task", {}) if isinstance(task_state, dict) else {}
+            if isinstance(active, dict):
+                if error:
+                    active["status"] = "blocked"
+                    active["phase"] = "blocked"
+                    active["next_action"] = "Review the reported blocker and ask the user or choose a different approach."
+                elif cancelled:
+                    active["status"] = "paused"
+                    active["phase"] = "waiting"
+                    active["next_action"] = "Resume the task from this checkpoint when ready."
+                elif result:
+                    active["status"] = "completed"
+                    active["phase"] = "finish"
+                    active["next_action"] = "Task finished. Start a new task or continue with a follow-up."
+                    active["completed_at"] = time.time()
+                    active["updated_at"] = time.time()
+                    save_checkpoint = getattr(self.main_agent, "_save_task_checkpoint_note", None)
+                    if callable(save_checkpoint):
+                        try:
+                            save_checkpoint()
+                        except Exception as exc:
+                            self._write_log(
+                                f"Task checkpoint note could not be updated: {type(exc).__name__}: {exc}",
+                                "#fbbf24",
+                            )
+        self._update_task_hud(stage="STOPPED" if cancelled else ("BLOCKED" if error else "FINISH"))
         self.query_one("#stop", Button).display = False
         self.query_one("#stop", Button).disabled = False
         self.query_one("#send", Button).display = True
@@ -3728,19 +3765,20 @@ class CodingAgentApp(App[None]):
             indicator.add_class("context-warning")
 
     def _update_context_details(self, data: dict[str, Any]) -> None:
+        prompt_tokens = data.get("prompt_tokens")
+        context_window = data.get("context_window") or data.get("configured_context_limit")
         lines = [
-            f"Prompt  {self._fmt_int(data.get('prompt_tokens'))} / {self._fmt_int(data.get('context_window') or data.get('configured_context_limit'))} tokens",
-            f"Output reserve  {self._fmt_int(data.get('max_output_tokens'))}  ·  safety margin  {self._fmt_int(data.get('safety_margin_tokens'))}",
-            f"Remaining  {self._fmt_int(data.get('remaining_tokens'))}  ·  fits  {data.get('fits', 'not reported')}",
+            f"Context  {self._fmt_int(prompt_tokens)} / {self._fmt_int(context_window)} tokens",
+            f"Output reserve  {self._fmt_int(data.get('max_output_tokens'))}",
+            f"Remaining  {self._fmt_int(data.get('remaining_tokens'))}",
+            "Fit  " + ("yes" if data.get("fits") is True else "no" if data.get("fits") is False else "not reported"),
         ]
         breakdown = data.get("token_breakdown") or data.get("components")
         if isinstance(breakdown, dict) and breakdown:
-            lines.append("Components  " + "  ·  ".join(
-                f"{str(name)[:24]}: {self._fmt_int(count)}"
-                for name, count in list(breakdown.items())[:6]
+            lines.append("Breakdown  " + " · ".join(
+                f"{str(name)[:18]} {self._fmt_int(count)}"
+                for name, count in list(breakdown.items())[:5]
             ))
-        else:
-            lines.append("Per-component breakdown  not reported by this Runtime version")
         self.query_one("#context-details-value", Static).update("\n".join(lines))
 
     def _update_context(self, agent_name: str, data: dict[str, Any]) -> None:
@@ -3856,6 +3894,9 @@ class CodingAgentApp(App[None]):
             if self._cancel_requested.is_set():
                 self.call_from_thread(self._end_turn, "", cancelled=True)
                 return
+            begin_task = getattr(self.main_agent, "begin_task", None)
+            if callable(begin_task):
+                begin_task(prompt)
             self.call_from_thread(self._set_stream_status, "Discovering task capabilities", "CAPABILITY")
             phase_setter = getattr(self.main_agent, "set_task_phase", None)
             if callable(phase_setter):

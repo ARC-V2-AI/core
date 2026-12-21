@@ -1306,7 +1306,7 @@ class CodingAgentApp(App[None]):
         tools = self._workspace_tools() + [self._delegate_tool()]
         self._capability_groups = {
             "execute": ["run_command", "start_process", "process_status", "process_output", "stop_process"],
-            "inspect": ["browser_screenshot", "browser_inspect"],
+            "inspect": ["browser_inspect"],
             "git": ["git_status", "git_diff"],
             "ask_user": ["ask_user"],
             "delegate": ["delegate_to_subagent"],
@@ -1617,22 +1617,6 @@ class CodingAgentApp(App[None]):
                 "ok": True, "path": relative, "replacements": occurrences if replace_all else 1,
                 "validation": validation, "diff_lines": len(diff.splitlines()),
             }
-
-        @tool
-        def browser_screenshot(
-            url: str, path: str = "artifacts/preview.png", full_page: bool = True
-        ) -> dict[str, Any]:
-            """Capture a local development-server screenshot. Only localhost URLs are allowed."""
-            parsed = urlparse(url)
-            if parsed.scheme not in {"http", "https"} or parsed.hostname not in {"localhost", "127.0.0.1", "::1"}:
-                return {"ok": False, "denied": True, "message": "Browser screenshots are limited to localhost/127.0.0.1/::1 URLs."}
-            target = self._resolve_workspace_path(path)
-            if target.suffix.casefold() != ".png" or is_sensitive_path(target):
-                return {"ok": False, "message": "Screenshot path must be a non-sensitive .png workspace path."}
-            # Keep screenshot and inspection on the same host-side browser path.
-            # This avoids separate availability behavior and gives the agent one
-            # consistent diagnostic result to act on.
-            return browser_inspect(url, path=path, full_page=full_page)
 
         @tool
         def browser_inspect(
@@ -2075,7 +2059,7 @@ class CodingAgentApp(App[None]):
             return tools
         return tools + [
             write_file, edit_file, run_command, start_process, process_status,
-            process_output, stop_process, browser_screenshot, browser_inspect,
+            process_output, stop_process, browser_inspect,
             ask_user, request_capability,
         ]
 

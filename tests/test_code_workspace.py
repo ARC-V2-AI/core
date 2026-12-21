@@ -1033,3 +1033,25 @@ def test_terminal_ui_has_unique_widget_ids_and_settings_can_shrink() -> None:
     assert "#subagent-panel { display: none; height: auto; max-height: 12; min-height: 0;" in css
     assert "#subagent-preview { height: auto; max-height: 5; min-height: 1;" in css
 
+
+
+
+def test_responsive_stylesheet_uses_flat_textual_selectors_not_nested_web_css():
+    source = (Path(__file__).parents[1] / "src" / "arc" / "code" / "app.py").read_text(encoding="utf-8")
+    app_start = source.index("class CodingAgentApp")
+    css = source[source.index('CSS = """', app_start):].split('"""', 2)[1]
+    assert "Screen.-wide #project-label" in css
+    assert "Screen.-normal #settings-button" in css
+    assert "Screen.-wide {\n        #" not in css
+    assert "Screen.-normal {\n        #" not in css
+
+
+def test_arc_code_uses_gallery_widgets_for_interactive_terminal_workflows():
+    source = (Path(__file__).parents[1] / "src" / "arc" / "code" / "app.py").read_text(encoding="utf-8")
+    imports = source.split("from textual.widgets import (", 1)[1].split(")", 1)[0]
+    for widget in ("Button", "Checkbox", "Collapsible", "DataTable", "Footer", "Header",
+                   "Input", "RichLog", "Select", "Static", "Switch", "TextArea"):
+        assert widget in imports
+    assert 'yield RichLog(id="conversation"' in source
+    assert 'yield TextArea("", id="prompt"' in source
+    assert 'with Collapsible(title="Full tool access"' in source

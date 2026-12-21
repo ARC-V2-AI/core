@@ -2046,7 +2046,7 @@ class CodingAgentApp(App[None]):
         def request_capability(
             capability: Literal["execute", "inspect", "git", "ask_user", "delegate", "research", "memory"]
         ) -> dict[str, Any]:
-            """Ask ARC to expose one capability for the current task phase. Available groups: execute, inspect, git, ask_user, delegate, research."""
+            """Ask ARC to expose one capability for the current task phase. Available groups: execute, inspect, git, ask_user, delegate, research, memory."""
             group = self._capability_groups.get(capability, [])
             if not group:
                 return {"ok": False, "message": f"Unknown or empty capability group: {capability}"}
@@ -2061,6 +2061,15 @@ class CodingAgentApp(App[None]):
                         "ok": False, "available": False, "capability": capability,
                         "message": reason,
                         "next_step": "Do not try to install browser packages in the sandbox. Continue with static checks or ask the user to install the host browser extra.",
+                    }
+            if capability == "memory":
+                try:
+                    self.client.memory.health()
+                except Exception as exc:
+                    return {
+                        "ok": False, "available": False, "capability": capability,
+                        "message": f"ARC Memory is unavailable: {type(exc).__name__}: {str(exc)[:200]}",
+                        "next_step": "Continue without long-term memory; do not retry until the Memory service is healthy.",
                     }
             if self._current_settings.get("tool_strategy") == "programmatic":
                 return {"ok": False, "available": False, "message": "In-turn capability activation requires Native tools. Switch Tool Strategy to Native tools; do not retry using programmatic mode."}

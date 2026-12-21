@@ -117,6 +117,9 @@ class Pulse:
 
             if command == "status":
                 response = await self._status_response()
+            elif command == "logs":
+                await self._stream_logs(reader, writer, request)
+                return
             elif command == "stop_service":
                 response = await self._stop_service(str(request.get("service", "")))
             elif command == "shutdown":
@@ -158,6 +161,154 @@ class Pulse:
         finally:
             writer.close()
             await writer.wait_closed()
+
+    async def _stream_logs(
+        self,
+        reader: asyncio.StreamReader,
+        writer: asyncio.StreamWriter,
+        request: dict[str, object],
+    ) -> None:
+        """Stream journal-style log records over the local control socket."""
+        from arc.cli.logs import (
+            LogRecord,
+            _LEVELS,
+            _log_paths,
+            _parse_header,
+            _record_matches,
+            _tail,
+            parse_since,
+        )
+
+        service_value = request.get("service")
+        service = str(service_value) if service_value else None
+        level_value = request.get("level")
+        level = str(level_value).upper() if level_value else None
+        if level is not None and level not in _LEVELS:
+            writer.write((json.dumps({"ok": False, "error": "Invalid log level."}) + "\n").encode())
+            await writer.drain()
+            return
+        try:
+            count = max(0, min(1000, int(request.get("lines", 50))))
+            since = parse_since(str(request["since"])) if request.get("since") else None
+        except (TypeError, ValueError) as exc:
+            writer.write((json.dumps({"ok": False, "error": str(exc)}) + "\n").encode())
+            await writer.drain()
+            return
+
+        paths = _log_paths(service)
+        records = _tail(paths, count, level, since, service=service)
+        writer.write(
+            (json.dumps({"ok": True, "type": "begin", "files": len(paths)}) + "\n").encode()
+        )
+        for path, record in records:
+            writer.write(
+                (
+                    json.dumps({
+                        "ok": True,
+                        "type": "record",
+                        "source": path.stem,
+                        "level": record.level,
+                        "lines": record.lines,
+                    }, ensure_ascii=False) + "\n"
+                ).encode("utf-8")
+            )
+        follow = bool(request.get("follow", False))
+        writer.write(
+            (json.dumps({"ok": True, "type": "ready" if follow else "end"}) + "\n").encode()
+        )
+        await writer.drain()
+        if not follow:
+            return
+
+        # A separate read task detects when the CLI closes the subscription.
+        disconnect_task = asyncio.create_task(reader.read(1))
+        cursors: dict[str, dict[str, object]] = {}
+        try:
+            for path in paths:
+                try:
+                    stat = path.stat()
+                except OSError:
+                    continue
+                cursors[str(path)] = {
+                    "inode": stat.st_ino,
+                    "offset": stat.st_size,
+                    "pending": b"",
+                    "accepted": True,
+                    "level": "INFO",
+                }
+
+            while not disconnect_task.done():
+                current_paths = _log_paths(service)
+                for path in current_paths:
+                    key = str(path)
+                    try:
+                        stat = path.stat()
+                    except OSError:
+                        continue
+                    cursor = cursors.get(key)
+                    if cursor is None or cursor["inode"] != stat.st_ino or stat.st_size < int(cursor["offset"]):
+                        cursor = {
+                            "inode": stat.st_ino,
+                            "offset": 0,
+                            "pending": b"",
+                            "accepted": True,
+                            "level": "INFO",
+                        }
+                        cursors[key] = cursor
+                    try:
+                        with path.open("rb") as file:
+                            file.seek(int(cursor["offset"]))
+                            chunk = file.read()
+                            cursor["offset"] = file.tell()
+                    except OSError:
+                        continue
+                    if not chunk:
+                        continue
+                    data = bytes(cursor["pending"]) + chunk
+                    complete = data.splitlines(keepends=True)
+                    cursor["pending"] = b""
+                    if complete and not complete[-1].endswith((b"\n", b"\r")):
+                        cursor["pending"] = complete.pop()
+                    shared_file = path.name == "arc.log" and path.parent.name == "workspace"
+                    for raw in complete:
+                        line = raw.decode("utf-8", errors="replace").rstrip("\r\n")
+                        header = _parse_header(line)
+                        if header is not None:
+                            timestamp, record_level, logger_name = header
+                            cursor["level"] = record_level
+                            cursor["accepted"] = _record_matches(
+                                LogRecord(timestamp, record_level, logger_name, [line]),
+                                level=level,
+                                since=since,
+                                service=service,
+                                shared_file=shared_file,
+                            )
+                        if cursor["accepted"]:
+                            writer.write(
+                                (
+                                    json.dumps({
+                                        "ok": True,
+                                        "type": "line",
+                                        "source": path.stem,
+                                        "level": cursor["level"],
+                                        "line": line,
+                                    }, ensure_ascii=False) + "\n"
+                                ).encode("utf-8")
+                            )
+                await writer.drain()
+                try:
+                    await asyncio.wait_for(asyncio.shield(disconnect_task), timeout=0.25)
+                except TimeoutError:
+                    pass
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            return
+        finally:
+            if not disconnect_task.done():
+                disconnect_task.cancel()
+                try:
+                    await disconnect_task
+                except asyncio.CancelledError:
+                    pass
 
     async def _stop_service(self, service_id: str) -> dict[str, object]:
         if not service_id:

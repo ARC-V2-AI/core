@@ -167,7 +167,7 @@ def update(
         active = asyncio.run(request_status())
     except (FileNotFoundError, ConnectionError, OSError, TimeoutError):
         active = None
-    if isinstance(active, dict) and active.get("ok"):
+    if boot_lock_is_held() or (isinstance(active, dict) and active.get("ok")):
         console.print(
             "[yellow]ARC Core is running. Stop it before updating so service processes "
             "cannot keep using code that was already imported. Run `arc stop`, then "

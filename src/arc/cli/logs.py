@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import asyncio
+import json
 import re
 import time
 from dataclasses import dataclass, field
@@ -9,7 +11,7 @@ from pathlib import Path
 from rich.console import Console
 from rich.text import Text
 
-from arc.foundation.constants import ARC_DIR, LOG_FILE
+from arc.foundation.constants import ARC_DIR, CONTROL_SOCKET, LOG_FILE
 
 _HEADER = re.compile(
     r"^\[(?P<timestamp>\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})\]\s+"
@@ -60,6 +62,8 @@ def parse_since(value: str | None) -> datetime | None:
 
 
 def _log_paths(service: str | None = None) -> list[Path]:
+    if service is not None and not re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,79}", service):
+        raise ValueError("Invalid service ID for --service.")
     core_path = Path(LOG_FILE).expanduser()
     paths: list[Path] = []
     if service is None or service.casefold() == "core":
@@ -218,6 +222,74 @@ def _follow(
         time.sleep(0.25)
 
 
+async def _show_logs_from_socket(
+    *,
+    lines: int,
+    follow: bool,
+    service: str | None,
+    level: str | None,
+    since: str | None,
+) -> bool:
+    """Use Pulse's control socket for live logs; return False when unavailable."""
+    try:
+        reader, writer = await asyncio.wait_for(
+            asyncio.open_unix_connection(str(CONTROL_SOCKET)),
+            timeout=1.5,
+        )
+    except (FileNotFoundError, ConnectionError, OSError, TimeoutError):
+        return False
+
+    console = Console()
+    request = {
+        "command": "logs",
+        "lines": lines,
+        "follow": follow,
+        "service": service,
+        "level": level,
+        "since": since,
+    }
+    connected = False
+    try:
+        writer.write((json.dumps(request) + "\\n").encode("utf-8"))
+        await writer.drain()
+        while True:
+            data = await reader.readline()
+            if not data:
+                return connected
+            try:
+                payload = json.loads(data)
+            except (TypeError, ValueError):
+                continue
+            if not payload.get("ok"):
+                if not connected:
+                    return False
+                console.print(f"[red]ARC log stream error:[/red] {payload.get('error', 'unknown error')}")
+                return True
+            connected = True
+            kind = payload.get("type")
+            if kind == "begin" and int(payload.get("files", 0)) == 0 and not follow:
+                console.print("[yellow]No ARC log files found.[/yellow] Start ARC or check LOG_FILE.")
+            elif kind == "record":
+                style = _STYLES.get(str(payload.get("level", "INFO")), "")
+                for line in payload.get("lines", []):
+                    console.print(Text(str(line), style=style))
+            elif kind == "line":
+                style = _STYLES.get(str(payload.get("level", "INFO")), "")
+                console.print(Text(str(payload.get("line", "")), style=style))
+            elif kind == "ready":
+                if int(payload.get("files", 0)) == 0:
+                    console.print("[dim]Waiting for ARC log entries…[/dim]")
+                console.print("[dim]Following ARC logs via Pulse socket · Ctrl+C to stop[/dim]")
+            elif kind == "end":
+                return True
+    finally:
+        writer.close()
+        try:
+            await writer.wait_closed()
+        except OSError:
+            pass
+
+
 def show_logs(
     *,
     lines: int = 50,
@@ -234,6 +306,15 @@ def show_logs(
         raise ValueError("--level must be DEBUG, INFO, WARNING, ERROR or CRITICAL.")
     since_time = parse_since(since)
     console = Console()
+    try:
+        if asyncio.run(_show_logs_from_socket(
+            lines=lines, follow=follow, service=service, level=selected_level, since=since
+        )):
+            return
+    except KeyboardInterrupt:
+        console.print("[dim]Stopped following logs.[/dim]")
+        return
+
     paths = _log_paths(service)
     if not paths and not follow:
         console.print("[yellow]No ARC log files found.[/yellow] Start ARC or check LOG_FILE.")

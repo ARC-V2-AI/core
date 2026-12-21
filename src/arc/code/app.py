@@ -908,7 +908,7 @@ class CodingAgentApp(App[None]):
     Screen { layers: default overlay; background: #0b1020; color: #dce5f2; }
     Header, Footer { background: #101827; }
     #main-pane { height: 1fr; padding: 0 1 1 1; border: round #26364a; background: #0d1425; }
-    #topbar { height: 3; min-height: 3; align-vertical: middle; overflow: hidden; }
+    #topbar { height: 3; min-height: 3; align-vertical: middle; }
     #project-label { width: 1fr; min-width: 8; color: #dce5f2; text-style: bold; content-align: left middle; }
     #execution-mode { width: 23; min-width: 19; }
     #settings-button { width: 12; min-width: 12; height: 3; min-height: 3; margin-right: 1; }
@@ -4716,7 +4716,8 @@ class CodingAgentApp(App[None]):
             return
         with self._attachment_lock:
             self._attached_files = [
-                item for item in self._attached_files if item.get("path") != target
+                item for item in self._attached_files
+                if item.get("path") != target and item.get("source_path") != target
             ]
             self._pending_attachment_context = "".join(
                 str(item.get("context_block") or "")

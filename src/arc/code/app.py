@@ -343,13 +343,13 @@ class AttachmentScreen(ModalScreen[str | None]):
                 errors.append(f"{executable}: {result.stderr.strip()[:240]}")
 
         qt_script = (
-            "try:\\n"
-            " from PySide6.QtWidgets import QApplication, QFileDialog\\n"
-            "except ImportError:\\n"
-            " try:\\n  from PyQt6.QtWidgets import QApplication, QFileDialog\\n"
-            " except ImportError:\\n  from PyQt5.QtWidgets import QApplication, QFileDialog\\n"
-            "app=QApplication([]); selected=QFileDialog.getOpenFileName(None, 'Add attachment')[0]\\n"
-            "if selected: print(selected)\\n"
+            "try:\n"
+            " from PySide6.QtWidgets import QApplication, QFileDialog\n"
+            "except ImportError:\n"
+            " try:\n  from PyQt6.QtWidgets import QApplication, QFileDialog\n"
+            " except ImportError:\n  from PyQt5.QtWidgets import QApplication, QFileDialog\n"
+            "app=QApplication([]); selected=QFileDialog.getOpenFileName(None, 'Add attachment')[0]\n"
+            "if selected: print(selected)\n"
         )
         tk_script = (
             "import tkinter as tk; from tkinter import filedialog; "

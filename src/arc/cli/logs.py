@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import re
 import time
-from collections import deque
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -13,9 +12,9 @@ from rich.text import Text
 from arc.foundation.constants import ARC_DIR, LOG_FILE
 
 _HEADER = re.compile(
-    r"^\\[(?P<timestamp>\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2})\\]\\s+"
-    r"(?P<level>DEBUG|INFO|WARNING|ERROR|CRITICAL)\\s+"
-    r"(?P<logger>.*?)\\s{2,}(?P<message>.*)$"
+    r"^\[(?P<timestamp>\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})\]\s+"
+    r"(?P<level>DEBUG|INFO|WARNING|ERROR|CRITICAL)\s+"
+    r"(?P<logger>.*?)\s{2,}(?P<message>.*)$"
 )
 _LEVELS = {"DEBUG": 10, "INFO": 20, "WARNING": 30, "ERROR": 40, "CRITICAL": 50}
 _STYLES = {
@@ -46,7 +45,7 @@ class _Cursor:
 def parse_since(value: str | None) -> datetime | None:
     if value is None:
         return None
-    match = re.fullmatch(r"\\s*(\\d+)\\s*([smhd])\\s*", value.lower())
+    match = re.fullmatch(r"\s*(\d+)\s*([smhd])\s*", value.lower())
     if not match:
         raise ValueError("--since must be a relative duration such as 30s, 10m, 2h or 1d.")
     amount = int(match.group(1))
@@ -183,7 +182,7 @@ def _follow(
             data = cursor.pending + chunk
             complete = data.splitlines(keepends=True)
             cursor.pending = b""
-            if complete and not complete[-1].endswith((b"\\n", b"\\r")):
+            if complete and not complete[-1].endswith((b"\n", b"\r")):
                 cursor.pending = complete.pop()
             for raw in complete:
                 line = raw.decode("utf-8", errors="replace").rstrip("\r\n")

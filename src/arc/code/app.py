@@ -449,6 +449,9 @@ def _normalize_user_question_spec(value: dict[str, Any]) -> dict[str, Any]:
             raise ValueError("Question field IDs must be unique and non-empty")
         identifiers.add(field_id)
         kind = str(item.get("type") or "text")
+        # Normalize the common JSON-Schema alias before validating its options.
+        if kind == "select":
+            kind = "single_select"
         if kind not in allowed:
             raise ValueError(f"Unsupported question field type: {kind}")
         label = str(item.get("label") or field_id.replace("-", " ").title()).strip()[:100]
@@ -473,9 +476,6 @@ def _normalize_user_question_spec(value: dict[str, Any]) -> dict[str, Any]:
         if kind == "confirm":
             options = [{"label": "Yes", "value": "yes"}, {"label": "No", "value": "no"}]
         default = item.get("default")
-        # Small local models often emit JSON-Schema's generic "select" alias.
-        if kind == "select":
-            kind = "single_select"
         normalized.append({
             "id": field_id, "type": kind, "label": label,
             "required": required, "options": options, "default": default,
@@ -1694,7 +1694,6 @@ class CodingAgentApp(App[None]):
             self.main_agent.set_available_tools(base)
         finally:
             self._active_capabilities.clear()
-            self._managed_processes.clear()
 
     def _capability_unavailable_reason(
         self, capability: str, settings: dict[str, Any] | None = None
@@ -2534,26 +2533,6 @@ class CodingAgentApp(App[None]):
                 )
                 return {"ok": True, "result": result}
             return {"ok": False, "message": "Unsupported memory action."}
-
-        @tool
-        def ask_user(spec: dict[str, Any]) -> dict[str, Any]:
-            """Ask the user one concise blocking question using a small typed form."""
-            future: Future[dict[str, Any] | None] = Future()
-            screen = UserQuestionScreen(spec)
-
-            def complete(answer: dict[str, Any] | None) -> None:
-                if not future.done():
-                    future.set_result(answer)
-
-            def present() -> None:
-                self._set_stream_status("Waiting for your input", "USER")
-                self.push_screen(screen, callback=complete)
-
-            self.call_from_thread(present)
-            answer = future.result()
-            if answer is None:
-                return {"ok": False, "cancelled": True, "message": "The user cancelled this question."}
-            return {"ok": True, "answers": answer}
 
         @tool
         def ask_user(spec: dict[str, Any]) -> dict[str, Any]:

@@ -19,17 +19,22 @@ from __future__ import annotations
 
 import ast
 import hashlib
+import html
 import json
 import os
+import re
 import shutil
 import signal
 import shlex
 import subprocess
+import threading
 import time
 import uuid
 from concurrent.futures import Future
 from pathlib import Path
-from urllib.parse import unquote, urlparse
+from html.parser import HTMLParser
+from urllib.parse import parse_qs, unquote, urlencode, urlparse
+from urllib.request import Request as URLRequest, urlopen
 from typing import Any
 
 from textual import work
@@ -115,11 +120,60 @@ def _env_context_limit() -> int:
         return 16_384
 
 
+class _DuckDuckGoResultParser(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.results = []
+        self.active = None
+
+    def handle_starttag(self, tag, attrs):
+        values = dict(attrs)
+        classes = set((values.get('class') or '').split())
+        if tag == 'a' and {'result-link', 'result__a'} & classes and values.get('href'):
+            self.active = {'url': html.unescape(values['href']), 'title': ''}
+
+    def handle_data(self, data):
+        if self.active is not None:
+            self.active['title'] += data
+
+    def handle_endtag(self, tag):
+        if tag == 'a' and self.active is not None:
+            title = ' '.join(self.active['title'].split())
+            if title:
+                self.results.append({'title': title, 'url': self.active['url']})
+            self.active = None
+
+
+def _review_result_approved(report: str) -> bool:
+    value = report.strip()
+    if value.startswith('```'):
+        value = re.sub(r'^```(?:json)?\s*|\s*```$', '', value, flags=re.IGNORECASE)
+    try:
+        payload = json.loads(value)
+    except (TypeError, ValueError):
+        payload = None
+    if isinstance(payload, dict):
+        decisions = payload.get('decisions')
+        if isinstance(decisions, dict):
+            if decisions.get('approve') is True:
+                return True
+            if decisions.get('approve') is False:
+                return False
+        findings = payload.get('findings')
+        if isinstance(findings, str):
+            return bool(re.match(r'^\s*APPROVE(?:\b|\s|[-—:])', findings, re.IGNORECASE))
+        return False
+    return bool(re.match(r'^\s*APPROVE(?:\b|\s|[-—:])', value, re.IGNORECASE))
+
+
 MAIN_INSTRUCTIONS = """You are ARC Code, a local-first coding agent working in one selected project.
 
 WORKFLOW
 - Inspect project instructions and the relevant files first. For meaningful tasks, give a one-line plan, then act.
-- Use list_files, read_file, search_text, edit_file and write_file. Prefer exact edit_file replacements for focused changes and write_file for new/complete files.
+- Use list_files, read_file, search_text, web_search, edit_file and write_file. Prefer exact edit_file replacements for focused changes and write_file for new files.
+- If a requested path is new or the proposed diff creates it, do not call read_file on that missing path. Verify it with list_files, then write it once.
+- Treat a failed or denied write as final until you have read the exact error and changed the cause. Never repeat an identical denied operation or try to bypass a user's denial.
+- Use search_text with regex=true only for regular expressions; without it, searches are literal. Use web_search only when host network sharing is enabled.
 - Keep file API paths workspace-relative. In shell commands use /workspace/<path>; the SDK maps this to the selected host workspace. Never invent host paths or use sudo.
 - Make focused edits, run relevant checks, fix actual failures, and report only verified results.
 - Use start_process for a local dev server, browser_screenshot for a localhost preview, then read_file on the PNG to inspect it. Repeat only when the screenshot reveals a concrete issue.
@@ -921,48 +975,44 @@ class CodingAgentApp(App[None]):
                     "content": text[:limit], "truncated": len(text) > limit}
 
         @tool
-        def search_text(
-            query: str, path: str = ".", max_matches: int = 25
-        ) -> dict[str, Any]:
-            """Search UTF-8 text files under a workspace directory, skipping common dependency and VCS folders."""
+        def search_text(query: str, path: str = ".", max_matches: int = 25,
+                        regex: bool = False) -> dict[str, Any]:
+            """Search UTF-8 text files. Set regex=true for regular expressions; default matching is literal."""
             if not query:
                 raise ValueError("query cannot be empty")
+            pattern = None
+            if regex:
+                try:
+                    pattern = re.compile(query, re.IGNORECASE)
+                except re.error as exc:
+                    raise ValueError(f"Invalid search regular expression: {exc}") from exc
             root = self._resolve_workspace_path(path)
             if not root.is_dir():
                 raise ValueError(f"Not a directory: {path}")
             limit = max(1, min(int(max_matches), 50))
             matches: list[dict[str, Any]] = []
             for current, directories, filenames in os.walk(root):
-                directories[:] = [
-                    name
-                    for name in directories
-                    if name not in IGNORED_DIRS and not name.startswith(".")
-                ]
+                directories[:] = [name for name in directories
+                                  if name not in IGNORED_DIRS and not name.startswith(".")]
                 for filename in filenames:
                     if filename.startswith("."):
                         continue
                     candidate = Path(current) / filename
                     try:
                         resolved = self._resolve_workspace_path(str(candidate.relative_to(self.workspace)))
-                        if is_sensitive_path(resolved):
-                            continue
-                        if candidate.stat().st_size > 500_000:
+                        if is_sensitive_path(resolved) or candidate.stat().st_size > 500_000:
                             continue
                         content = candidate.read_text(encoding="utf-8")
                     except (OSError, UnicodeDecodeError, ValueError):
                         continue
                     for line_number, line in enumerate(content.splitlines(), start=1):
-                        if query.casefold() in line.casefold():
-                            matches.append(
-                                {
-                                    "path": str(candidate.relative_to(self.workspace)),
-                                    "line": line_number,
-                                    "text": line[:300],
-                                }
-                            )
+                        found = bool(pattern.search(line)) if pattern is not None else query.casefold() in line.casefold()
+                        if found:
+                            matches.append({"path": str(candidate.relative_to(self.workspace)),
+                                            "line": line_number, "text": line[:300]})
                             if len(matches) >= limit:
-                                return {"matches": matches, "truncated": True}
-            return {"matches": matches, "truncated": False}
+                                return {"matches": matches, "truncated": True, "regex": regex}
+            return {"matches": matches, "truncated": False, "regex": regex}
 
         @tool
         def write_file(path: str, content: str) -> dict[str, Any]:
@@ -1593,14 +1643,13 @@ class CodingAgentApp(App[None]):
         self.call_from_thread(self._set_stream_status, "Subagent reviewing proposed operation", "REVIEW")
         result = self._run_subagent(review_task, "approval-review", parent_agent="MAIN")
         report = str(result.get("result") or "").strip()
-        decision = report.splitlines()[0].strip().upper() if report else "REJECT"
-        approved = decision == "APPROVE" and bool(result.get("ok"))
+        approved = _review_result_approved(report) and bool(result.get("ok"))
         return approved, report[:1_200] or str(result.get("error") or "No review result.")
 
     def _approve_workspace_write(self, title: str, detail: str, warning: str = "") -> bool:
         settings = self._current_settings or self._settings()
         execution_mode = str(settings.get("execution_mode", "build"))
-        approval_mode = "review" if execution_mode == "work" else str(settings.get("approval_mode", "manual"))
+        approval_mode = "none" if execution_mode == "work" else str(settings.get("approval_mode", "manual"))
         if execution_mode == "plan":
             return False
         if approval_mode == "none":

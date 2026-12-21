@@ -13,7 +13,7 @@ from typing import Any
 
 CAPABILITY_CATALOG: dict[str, dict[str, str]] = {
     "execute": {
-        "tools": "run_command, start_process, process_status, process_output, stop_process",
+        "tools": "run_command, start_process, process_status, process_output, stop_process, wait_for_process",
         "purpose": "Run tests/builds, inspect command output, and start or manage long-lived dev servers.",
         "when": "Implementation, debugging, test execution, builds, local servers, or other shell work.",
         "gates": "Shell must be enabled; unavailable in Plan mode.",

@@ -143,6 +143,10 @@ class Pulse:
             writer.write((json.dumps(response) + "\n").encode())
             await writer.drain()
 
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            # A local CLI may exit while Pulse is still preparing its reply.
+            # This is a normal client disconnect, not a control-server failure.
+            logger.debug("Control client disconnected before response delivery")
         except Exception as exc:
             logger.exception("Control request failed")
             response = {
@@ -155,12 +159,16 @@ class Pulse:
             except (
                 BrokenPipeError,
                 ConnectionResetError,
+                ConnectionAbortedError,
             ):
                 pass
 
         finally:
             writer.close()
-            await writer.wait_closed()
+            try:
+                await writer.wait_closed()
+            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                pass
 
     async def _stream_logs(
         self,

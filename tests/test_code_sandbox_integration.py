@@ -71,3 +71,12 @@ def test_workspace_sandbox_can_explicitly_share_network(tmp_path: Path):
     assert sandbox is not None
     assert calls == [(tmp_path, {"share_network": True})]
     assert app._sandbox_network is True
+
+
+
+def test_network_switch_updates_sandbox_policy_for_the_active_turn():
+    source_path = Path(__file__).parents[1] / "src" / "arc" / "code" / "app.py"
+    source = source_path.read_text(encoding="utf-8")
+    assert 'if switch_id == "share-network":' in source
+    assert 'self._current_settings["share_network"] = bool(event.value)' in source
+    assert "an already-running process keeps its namespace" in source

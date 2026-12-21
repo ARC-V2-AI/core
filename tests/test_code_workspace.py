@@ -404,6 +404,10 @@ def test_attachment_dialog_supports_path_drop_and_native_picker() -> None:
     assert "AttachmentListScreen" in source
     assert "self.push_screen(AttachmentScreen()" in source
     assert "def _resolve_attachment_path" in source
+    assert '@work(thread=True, exclusive=True, group="attachment-picker")' in source
+    assert "self.app.call_from_thread(self._finish_browse_file, selected, detail)" in source
+    assert "Processing · queued" in source
+    assert "PROCESSING · {processing} file(s) · extraction running" in source
 
 
 def test_voice_stop_uses_stt_endpoint_and_inserts_editable_prompt_text() -> None:
@@ -795,4 +799,53 @@ def test_arc_code_preloads_capabilities_before_context_preflight_and_hides_conte
     assert "self._capability_map_prompt(settings, preloaded, unavailable)" in worker
     assert "task_prompt = capability_map" in worker
     assert 'self._inspect_context("MAIN", self.main_agent, task_prompt, settings)' in worker
-    assert "#context-details-toggle, #context-details-panel { display: none; }" in source
+    assert "#context-details-panel { display: none;" in source
+    assert 'yield Button("Context", id="context-details-toggle")' in source
+    assert "#context-details-toggle, #context-details-panel { display: none; }" not in source
+
+
+
+def test_attachment_list_remove_action_reaches_the_management_callback_and_footer_is_aligned():
+    source = (Path(__file__).parents[1] / "src" / "arc" / "code" / "app.py").read_text(encoding="utf-8")
+    modal = source.split("class AttachmentListScreen", 1)[1].split("class AttachmentScreen", 1)[0]
+    assert 'self.dismiss(f"remove:{event.button.id.removeprefix(' in modal
+    assert "#attachment-list-actions { height: 3; min-height: 3;" in modal
+    assert "#attachment-list-actions Button" in modal
+
+
+def test_attachment_picker_runs_outside_the_ui_thread_and_can_be_closed():
+    source = (Path(__file__).parents[1] / "src" / "arc" / "code" / "app.py").read_text(encoding="utf-8")
+    picker = source.split("class AttachmentScreen", 1)[1].split("class CodingAgentApp", 1)[0]
+    browse_handler = picker.split("def on_button_pressed", 1)[1].split("def _browse_file", 1)[0]
+    assert "self._browse_file_worker()" in browse_handler
+    assert "subprocess.run(" not in browse_handler
+    assert "You can still cancel this dialog." in picker
+    assert "if not self.is_mounted:" in picker
+
+
+def test_attachment_processing_placeholder_is_visible_before_file_read_starts():
+    source = (Path(__file__).parents[1] / "src" / "arc" / "code" / "app.py").read_text(encoding="utf-8")
+    selected = source.split("def _on_attachment_selected", 1)[1].split("def _on_attachment_management_action", 1)[0]
+    assert '"state": "Processing · queued"' in selected
+    assert "self._refresh_attachment_preview()" in selected
+    worker = source.split("def _attach_file_worker", 1)[1].split("def _toggle_voice_recording", 1)[0]
+    assert '"state": "Processing · extracting text"' in worker
+    assert '"state": "Ready · waiting to send"' in worker
+    assert 'f"Failed · {type(exc).__name__}"' in worker
+
+
+def test_stream_status_does_not_read_nonexistent_static_renderable_property():
+    source = (Path(__file__).parents[1] / "src" / "arc" / "code" / "app.py").read_text(encoding="utf-8")
+    block = source.split("def _append_live", 1)[1].split("def _end_turn", 1)[0]
+    assert ".renderable" not in block
+    assert "current = self._stream_kind" in block
+    assert "self._stream_kind = str(kind)" in source
+
+
+def test_topbar_controls_have_readable_height_and_compact_responsive_layout():
+    source = (Path(__file__).parents[1] / "src" / "arc" / "code" / "app.py").read_text(encoding="utf-8")
+    assert "#topbar Select { height: 3; min-height: 3;" in source
+    assert "#topbar Button {" in source
+    assert "@media (max-width: 110)" in source
+    assert "@media (max-width: 88)" in source
+    assert "#allow-shell, #share-network { width: 6; height: 3;" in source

@@ -715,14 +715,16 @@ class AttachmentListScreen(ModalScreen[str | None]):
     BINDINGS = [("escape", "close", "Close")]
     CSS = """
     AttachmentListScreen { align: center middle; background: $background 80%; }
-    #attachment-list-box { width: 92; max-width: 96%; height: 82%; max-height: 92%;
-                           padding: 1 2; border: round $accent; background: $surface; }
-    #attachment-list-scroll { height: 1fr; overflow-y: auto; }
+    #attachment-list-box { width: 84; max-width: 94%; height: 80%; max-height: 90%;
+                           min-height: 12; padding: 1 2; border: round $accent; background: $surface; }
+    #attachment-list-scroll { height: 1fr; min-height: 4; overflow-y: auto; }
     .attachment-list-item { height: auto; padding: 1; margin-bottom: 1; border: round $panel; }
     .attachment-list-meta { height: auto; color: $text; text-style: bold; }
     .attachment-list-preview { height: auto; max-height: 5; color: $text-muted; }
-    .attachment-list-actions { height: 3; align-horizontal: right; }
+    .attachment-list-actions { height: 3; min-height: 3; align-horizontal: right; }
     .attachment-list-actions Button { margin-left: 1; }
+    #attachment-list-actions { height: 3; min-height: 3; margin-top: 1; align-horizontal: right; }
+    #attachment-list-actions Button { min-width: 12; margin-left: 1; }
     """
 
     def __init__(self, files: list[dict[str, Any]]) -> None:
@@ -754,7 +756,7 @@ class AttachmentListScreen(ModalScreen[str | None]):
         if event.button.id == "attachment-list-close":
             self.dismiss(None)
         elif event.button.id and event.button.id.startswith("attachment-remove-"):
-            self.dismiss(event.button.id.removeprefix("attachment-remove-"))
+            self.dismiss(f"remove:{event.button.id.removeprefix('attachment-remove-')}")
 
     def action_close(self) -> None:
         self.dismiss(None)
@@ -766,12 +768,13 @@ class AttachmentScreen(ModalScreen[str | None]):
     BINDINGS = [("escape", "cancel", "Cancel")]
     CSS = """
     AttachmentScreen { align: center middle; background: $background 80%; }
-    #attachment-box { width: 82; max-width: 94%; height: auto;
+    #attachment-box { width: 76; max-width: 92%; height: auto; max-height: 90%;
                       padding: 1 2; border: thick $accent; background: $surface; }
     #attachment-title { text-style: bold; color: $text; margin-bottom: 1; }
     #attachment-help { color: $text-muted; height: auto; margin-bottom: 1; }
-    #attachment-actions { height: 3; align-horizontal: right; margin-top: 1; }
-    #attachment-actions Button { margin-left: 1; }
+    #attachment-actions { height: 3; min-height: 3; align-horizontal: right; margin-top: 1; }
+    #attachment-actions Button { min-width: 12; margin-left: 1; }
+    #attachment-browse { min-width: 16; }
     """
 
     def compose(self) -> ComposeResult:
@@ -809,6 +812,17 @@ class AttachmentScreen(ModalScreen[str | None]):
             self._browse_file()
 
     def _browse_file(self) -> None:
+        """Launch the native chooser away from the Textual message loop."""
+        button = self.query_one("#attachment-browse", Button)
+        button.disabled = True
+        button.label = "Opening…"
+        self.query_one("#attachment-help", Static).update(
+            "Opening the desktop file chooser… You can still cancel this dialog."
+        )
+        self._browse_file_worker()
+
+    @work(thread=True, exclusive=True, group="attachment-picker")
+    def _browse_file_worker(self) -> None:
         desktop = os.getenv("XDG_CURRENT_DESKTOP", "").casefold()
         kde = "kde" in desktop or "plasma" in desktop
         candidates = [
@@ -819,6 +833,8 @@ class AttachmentScreen(ModalScreen[str | None]):
         if not kde:
             candidates.reverse()
         errors: list[str] = []
+        selected: str | None = None
+        cancelled = False
         for executable, command in candidates:
             if shutil.which(executable) is None:
                 continue
@@ -830,29 +846,45 @@ class AttachmentScreen(ModalScreen[str | None]):
                 errors.append(f"{executable}: {exc}")
                 continue
             if result.returncode == 0 and result.stdout.strip():
-                self.query_one("#attachment-path", Input).value = result.stdout.strip()
-                return
+                selected = result.stdout.strip()
+                break
             if result.returncode in {1, 255} and not result.stderr.strip():
-                return
+                cancelled = True
+                break
             if result.stderr.strip():
                 errors.append(f"{executable}: {result.stderr.strip()[:240]}")
 
-        try:
-            selected = _portal_file_chooser(timeout=120)
-            if selected:
-                self.query_one("#attachment-path", Input).value = selected
-                return
-            if shutil.which("gdbus"):
-                return
-        except Exception as exc:
-            errors.append(f"XDG portal: {type(exc).__name__}: {str(exc)[:240]}")
+        if selected is None and not cancelled:
+            try:
+                selected = _portal_file_chooser(timeout=120)
+                if selected is None and shutil.which("gdbus"):
+                    cancelled = True
+            except Exception as exc:
+                errors.append(f"XDG portal: {type(exc).__name__}: {str(exc)[:240]}")
 
-        detail = (
-            "No desktop file chooser is available. Install kdialog/zenity or enable "
-            "xdg-desktop-portal; you can also paste a local path or file:// URI."
-        )
-        if errors:
-            detail += " " + " | ".join(errors[-2:])
+        if selected:
+            detail = "File selected. Attach it when you are ready."
+        elif cancelled:
+            detail = "File selection canceled. You can browse again or paste a path."
+        else:
+            detail = (
+                "No desktop file chooser is available. Install kdialog/zenity or enable "
+                "xdg-desktop-portal; you can also paste a local path or file:// URI."
+            )
+            if errors:
+                detail += " " + " | ".join(errors[-2:])
+        self.app.call_from_thread(self._finish_browse_file, selected, detail)
+
+    def _finish_browse_file(self, selected: str | None, detail: str) -> None:
+        """Apply picker results on the UI thread, unless the modal was closed."""
+        if not self.is_mounted:
+            return
+        button = self.query_one("#attachment-browse", Button)
+        button.disabled = False
+        button.label = "Browse…"
+        if selected:
+            self.query_one("#attachment-path", Input).value = selected
+            self.query_one("#attachment-path", Input).focus()
         self.query_one("#attachment-help", Static).update(detail)
 
     def action_cancel(self) -> None:
@@ -862,6 +894,7 @@ class AttachmentScreen(ModalScreen[str | None]):
 class CodingAgentApp(App[None]):
     TITLE = "ARC Code"
     SUB_TITLE = "Local coding agent"
+    HORIZONTAL_BREAKPOINTS = [(0, "-normal"), (100, "-wide"), (140, "-very-wide")]
     BINDINGS = [
         Binding("f2", "send_prompt", "Send", show=False, priority=True),
         Binding("ctrl+enter", "send_prompt", "Send", show=True, priority=True),
@@ -877,9 +910,9 @@ class CodingAgentApp(App[None]):
     Header, Footer { background: #101827; }
     #main-pane { height: 1fr; padding: 0 1 1 1; border: round #26364a; background: #0d1425; }
     #topbar { height: 3; min-height: 3; align-vertical: middle; }
-    #project-label { width: 1fr; color: #dce5f2; text-style: bold; content-align: left middle; }
-    #execution-mode { width: 23; }
-    #settings-button { width: 12; margin-right: 1; }
+    #project-label { width: 1fr; min-width: 8; color: #dce5f2; text-style: bold; content-align: left middle; }
+    #execution-mode { width: 23; min-width: 19; }
+    #settings-button { width: 12; min-width: 12; height: 3; min-height: 3; margin-right: 1; }
     #stop { display: none; min-width: 12; }
     #side-pane { display: none; }
     #settings-overlay-host { display: none; position: absolute; offset: 0 0; width: 100%; height: 100%; layer: overlay; align: center middle; background: #0b1020 78%; }
@@ -892,9 +925,10 @@ class CodingAgentApp(App[None]):
     #settings-drawer Input, #settings-drawer Select { width: 1fr; margin-bottom: 1; }
     #settings-drawer Switch { width: 12; margin-bottom: 1; }
     #tool-calls-toggle { height: auto; min-height: 1; }
-    #tool-strategy { width: 22; }
-    #shell-label, #network-label { width: auto; color: #9badc3; content-align: center middle; margin-left: 1; }
-    #allow-shell, #share-network { width: 7; }
+    #tool-strategy { width: 20; min-width: 17; }
+    #shell-label, #network-label { width: auto; min-width: 5; color: #9badc3; content-align: center middle; margin-left: 1; }
+    #network-label { min-width: 7; }
+    #allow-shell, #share-network { width: auto; min-width: 7; height: auto; min-height: 3; }
     #chat-scroll { height: 1fr; overflow-y: auto; }
     #conversation { height: 1fr; min-height: 8; border: none; padding: 0 1; scrollbar-gutter: stable; }
     #tool-calls-panel { height: auto; min-height: 0; border: none; padding: 0 1; margin: 0; background: transparent; }
@@ -913,21 +947,40 @@ class CodingAgentApp(App[None]):
     #context-indicator { width: auto; min-width: 10; color: #93c5fd; text-style: bold; content-align: right middle; }
     #context-indicator.context-warning { color: #fbbf24; }
     #context-indicator.context-critical { color: #f87171; }
-    #context-details-toggle, #context-details-panel { display: none; }
+    #context-details-toggle { width: 10; min-width: 10; height: 1; min-height: 1; margin-left: 1; }
+    #context-details-panel { display: none; height: auto; max-height: 8; margin: 0 1; padding: 0 1; border: round #26364a; }
     #compact-now { width: 11; min-width: 11; height: 1; min-height: 1; margin-left: 1; }
-    #topbar Select { height: 1; min-height: 1; border: none; }
-    #topbar Button, #attachment-row Button, #buttons Button {
+    #topbar Select { height: 3; min-height: 3; border: none; padding: 0 1; }
+    #topbar Button {
+        height: 3; min-height: 3; border: none; padding: 0 1;
+        background: #18263a; color: #dce5f2;
+    }
+    #attachment-row Button, #buttons Button {
         height: 1; min-height: 1; border: none; padding: 0 1;
         background: #18263a; color: #dce5f2;
     }
     #topbar Button:focus, #attachment-row Button:focus, #buttons Button:focus {
         border: none; text-style: bold; background: #263d58;
     }
-    #execution-mode { width: 18; }
-    #tool-strategy { width: 18; }
+    #execution-mode { width: 23; min-width: 19; }
+    #tool-strategy { width: 20; min-width: 17; }
     #shell-label, #network-label { margin-left: 1; }
-    #allow-shell, #share-network { width: 5; height: 1; }
+    #allow-shell, #share-network { width: 6; height: 3; min-height: 3; }
     #context-details-value { height: auto; max-height: 5; color: #94a3b8; padding: 0 1; }
+    Screen.-wide {
+        #execution-mode { width: 17; min-width: 15; }
+        #tool-strategy { width: 15; min-width: 13; }
+        #shell-label, #network-label { display: none; }
+        #allow-shell, #share-network { min-width: 6; }
+    }
+    Screen.-normal {
+        #project-label { display: none; }
+        #settings-button { width: 10; min-width: 10; }
+        #execution-mode { width: 15; min-width: 13; }
+        #tool-strategy { width: 13; min-width: 11; }
+        #shell-label, #network-label { display: none; }
+        #allow-shell, #share-network { min-width: 6; }
+    }
 
     #stream-kind, #live-output, #reasoning-panel, #activity-panel, #side-pane { display: none; }
     #composer { height: auto; min-height: 9; max-height: 14; margin-top: 1; }
@@ -1003,6 +1056,7 @@ class CodingAgentApp(App[None]):
         self._announced_tool_calls: set[str] = set()
         self._stream_active = False
         self._stream_status_base = "Ready."
+        self._stream_kind = "INFO"
         self._active_tool_call_id: str | None = None
         self._pulse_phase = False
         self._main_context_handoff: dict[str, Any] = {}
@@ -1053,7 +1107,7 @@ class CodingAgentApp(App[None]):
                     yield Static("·", id="stream-marker")
                     yield Static("Ready.", id="stream-status")
                     yield Static("CTX —", id="context-indicator")
-                    yield Button("Details", id="context-details-toggle")
+                    yield Button("Context", id="context-details-toggle")
                     yield Button("Summarize", id="compact-now")
                     yield Static("OUTPUT", id="stream-kind")
                 yield Static("", id="live-output", markup=False)
@@ -3379,6 +3433,7 @@ class CodingAgentApp(App[None]):
 
     def _set_stream_status(self, message: str, kind: str = "INFO") -> None:
         self._stream_status_base = message
+        self._stream_kind = str(kind)
         self._stream_active = kind in {
             "THINKING", "TOOL", "CONTEXT", "CAPABILITY", "REVIEW", "APPROVAL",
             "AUTO", "RESPONSE", "SUBAGENT",
@@ -3539,8 +3594,7 @@ class CodingAgentApp(App[None]):
         self.query_one("#live-output", Static).update(accumulated or "Generating response…")
         if not accumulated or self._active_tool_call_id:
             return
-        current_kind = self.query_one("#stream-kind", Static).renderable
-        current = str(current_kind)
+        current = self._stream_kind
         # Text deltas are not tool progress. Never overwrite a real operation
         # label (e.g. "Writing file") while a tool is running.
         if current in {"THINKING", "RESPONSE"}:
@@ -3882,16 +3936,35 @@ class CodingAgentApp(App[None]):
 
     @work(thread=True, group="attachment")
     def _attach_file_worker(self, path: str) -> None:
-        with self._attachment_lock:
-            self._attachment_workers += 1
         try:
             target = self._resolve_attachment_path(path)
             if is_sensitive_path(target):
                 raise ValueError("Credentials and private-key files cannot be attached.")
             if not target.is_file():
                 raise FileNotFoundError(f"No file found at {path}")
-            if target.stat().st_size > 20 * 1024 * 1024:
+            file_size = target.stat().st_size
+            if file_size > 20 * 1024 * 1024:
                 raise ValueError("Attachments are limited to 20 MiB.")
+            try:
+                display_path = str(target.relative_to(self.workspace))
+            except ValueError:
+                display_path = str(target)
+            with self._attachment_lock:
+                pending = next(
+                    (item for item in self._attached_files if item.get("source_path") == path),
+                    None,
+                )
+                if pending is None:
+                    return
+                pending.update({
+                    "path": str(target),
+                    "display_path": display_path,
+                    "name": target.name,
+                    "size_bytes": file_size,
+                    "state": "Processing · extracting text",
+                    "preview": "Extracting content and metadata…",
+                })
+            self.call_from_thread(self._refresh_attachment_preview)
             assert self.client is not None
             processed = self.client.files.read(
                 target, profile="agent", compression_level=1
@@ -3900,10 +3973,6 @@ class CodingAgentApp(App[None]):
             kind = str(getattr(processed, "detected_kind", "file"))
             mime = str(getattr(processed, "mime_type", "unknown"))
             warnings = list(getattr(processed, "warnings", []) or [])
-            try:
-                display_path = str(target.relative_to(self.workspace))
-            except ValueError:
-                display_path = str(target)
             block = (
                 f"\n[ATTACHED FILE: {display_path} | kind={kind} | mime={mime}]\n"
                 + (extracted[:16_000] if extracted else "Runtime processed the file but returned no text.")
@@ -3912,25 +3981,19 @@ class CodingAgentApp(App[None]):
             )
             with self._attachment_lock:
                 existing = next(
-                    (item for item in self._attached_files if item.get("path") == str(target)),
+                    (item for item in self._attached_files if item.get("source_path") == path),
                     None,
                 )
-                if existing is None:
-                    self._attached_files.append({
+                if existing is not None:
+                    existing.update({
                         "path": str(target),
                         "display_path": display_path,
                         "name": target.name,
                         "kind": kind,
                         "mime": mime,
-                        "size_bytes": target.stat().st_size,
+                        "size_bytes": file_size,
                         "state": "Ready · waiting to send",
                         "characters": len(extracted),
-                        "preview": " ".join(extracted.split())[:600],
-                        "context_block": block,
-                    })
-                else:
-                    existing.update({
-                        "state": "Ready · waiting to send",
                         "preview": " ".join(extracted.split())[:600],
                         "context_block": block,
                     })
@@ -3944,6 +4007,22 @@ class CodingAgentApp(App[None]):
                 self._write_log, f"Attached {target.name} · {kind} · ready for prompt", "#93c5fd"
             )
         except Exception as exc:
+            with self._attachment_lock:
+                failed = next(
+                    (item for item in self._attached_files if item.get("source_path") == path),
+                    None,
+                )
+                if failed is not None:
+                    failed.update({
+                        "state": f"Failed · {type(exc).__name__}",
+                        "preview": str(exc)[:220],
+                        "context_block": "",
+                    })
+                self._pending_attachment_context = "".join(
+                    str(item.get("context_block") or "")
+                    for item in self._attached_files
+                    if str(item.get("state", "")).startswith("Ready")
+                )[-24_000:]
             self.call_from_thread(
                 self._write_log,
                 f"Attachment failed: {type(exc).__name__}: {exc}",
@@ -3952,6 +4031,7 @@ class CodingAgentApp(App[None]):
         finally:
             with self._attachment_lock:
                 self._attachment_workers = max(0, self._attachment_workers - 1)
+            self.call_from_thread(self._refresh_attachment_preview)
 
     def _toggle_voice_recording(self) -> None:
         process = self._voice_recording
@@ -4591,7 +4671,43 @@ class CodingAgentApp(App[None]):
     def _on_attachment_selected(self, path: str | None) -> None:
         if not path:
             return
-        self._attach_file_worker(path)
+        raw_path = str(path).strip()
+        if not raw_path:
+            return
+        name = Path(raw_path).expanduser().name or raw_path
+        with self._attachment_lock:
+            existing = next(
+                (item for item in self._attached_files if item.get("source_path") == raw_path),
+                None,
+            )
+            if existing is not None and str(existing.get("state", "")).startswith("Processing"):
+                return
+            placeholder = {
+                "path": raw_path,
+                "source_path": raw_path,
+                "display_path": raw_path,
+                "name": name,
+                "kind": "file",
+                "mime": "detecting",
+                "size_bytes": 0,
+                "state": "Processing · queued",
+                "characters": 0,
+                "preview": "Reading file and extracting content…",
+                "context_block": "",
+            }
+            if existing is None:
+                self._attached_files.append(placeholder)
+            else:
+                existing.update(placeholder)
+            self._pending_attachment_context = "".join(
+                str(item.get("context_block") or "")
+                for item in self._attached_files
+                if str(item.get("state", "")).startswith("Ready")
+            )[-24_000:]
+            self._attachment_workers += 1
+        self._refresh_attachment_preview()
+        self._write_log(f"Processing attachment · {name}", "#fbbf24")
+        self._attach_file_worker(raw_path)
 
     def _on_attachment_management_action(self, action: str | None) -> None:
         if not action or not action.startswith("remove:"):
@@ -4601,21 +4717,24 @@ class CodingAgentApp(App[None]):
             target = self._attachment_management_paths[index]
         except (ValueError, IndexError, AttributeError):
             return
-        self._attached_files = [
-            item for item in self._attached_files if item.get("path") != target
-        ]
-        self._pending_attachment_context = "".join(
-            str(item.get("context_block") or "")
-            for item in self._attached_files
-            if str(item.get("state", "")).startswith("Ready")
-        )[-24_000:]
+        with self._attachment_lock:
+            self._attached_files = [
+                item for item in self._attached_files
+                if item.get("path") != target and item.get("source_path") != target
+            ]
+            self._pending_attachment_context = "".join(
+                str(item.get("context_block") or "")
+                for item in self._attached_files
+                if str(item.get("state", "")).startswith("Ready")
+            )[-24_000:]
         self._refresh_attachment_preview()
         self._write_log(f"Removed attachment · {Path(target).name}", "#94a3b8")
 
     def _open_attachment_list(self) -> None:
-        if not self._attached_files:
+        with self._attachment_lock:
+            snapshot = [dict(item) for item in self._attached_files]
+        if not snapshot:
             return
-        snapshot = [dict(item) for item in self._attached_files]
         self._attachment_management_paths = [str(item.get("path") or "") for item in snapshot]
         self.push_screen(
             AttachmentListScreen(snapshot),
@@ -4635,7 +4754,9 @@ class CodingAgentApp(App[None]):
 
     def _refresh_attachment_preview(self) -> None:
         widget = self.query_one("#attachment-preview", Static)
-        if not self._attached_files:
+        with self._attachment_lock:
+            attached_files = [dict(item) for item in self._attached_files]
+        if not attached_files:
             widget.update("No files attached · paste a path/URI or use Attach")
             try:
                 self.query_one("#attachment-details", Button).disabled = True
@@ -4643,21 +4764,33 @@ class CodingAgentApp(App[None]):
             except Exception:
                 pass
             return
-        lines = [f"ATTACHED · {len(self._attached_files)} files"]
-        for item in self._attached_files[-4:]:
+        processing = sum(
+            str(item.get("state", "")).startswith("Processing")
+            for item in attached_files
+        )
+        ready = sum(
+            str(item.get("state", "")).startswith("Ready")
+            for item in attached_files
+        )
+        heading = (
+            f"PROCESSING · {processing} file(s) · extraction running"
+            if processing else f"ATTACHED · {len(attached_files)} files · {ready} ready"
+        )
+        lines = [heading]
+        for item in attached_files[-4:]:
             size = int(item.get("size_bytes", 0) or 0)
             size_label = f"{size / 1024:.1f} KB" if size else "size unknown"
             lines.append(f"{item['name']} · {item['kind']} · {size_label} · {item['state']}")
             preview = str(item.get("preview") or "").replace("\n", " ").strip()
             if preview:
                 lines.append(f"  {preview[:220]}")
-        if len(self._attached_files) > 4:
-            lines.append(f"+ {len(self._attached_files) - 4} earlier files · open Files to manage")
+        if len(attached_files) > 4:
+            lines.append(f"+ {len(attached_files) - 4} earlier files · open Files to manage")
         widget.update("\n".join(lines))
         try:
             button = self.query_one("#attachment-details", Button)
             button.disabled = False
-            button.label = f"Files ({len(self._attached_files)})"
+            button.label = f"Files ({len(attached_files)})"
         except Exception:
             pass
 
@@ -4691,7 +4824,8 @@ class CodingAgentApp(App[None]):
             self._start_manual_compaction()
         elif event.button.id == "context-details-toggle":
             panel = self.query_one("#context-details-panel", Collapsible)
-            panel.collapsed = not panel.collapsed
+            panel.display = not panel.display
+            panel.collapsed = not panel.display
         elif event.button.id == "stop":
             self.action_cancel_task()
         elif event.button.id == "record-voice":

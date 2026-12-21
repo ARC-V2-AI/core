@@ -121,7 +121,11 @@ def _looks_like_long_running_server(command: str) -> bool:
 def _extract_file_paths_from_paste(value: str) -> list[str]:
     """Extract local file URIs/absolute paths from terminal bracketed paste."""
     paths: list[str] = []
-    for raw_line in str(value or "").splitlines():
+    pasted = str(value or "")
+    # Some terminal/file managers encode a pasted list with literal escaped
+    # newlines; normalize them alongside CRLF and real bracketed-paste breaks.
+    pasted = pasted.replace("\\r\\n", "\n").replace("\\n", "\n").replace("\\r", "\n")
+    for raw_line in pasted.splitlines():
         line = raw_line.strip().strip('"').strip("'")
         if not line or line.startswith("#"):
             continue

@@ -525,3 +525,9 @@ def test_arc_code_has_sparse_progress_updates():
     source = app_path.read_text(encoding="utf-8")
     assert "def _maybe_progress_update(" in source
     assert "self._progress_successful_calls < 5" in source
+
+
+def test_context_indicator_uses_textual_compatible_static_constructor():
+    app_path = Path(__file__).parents[1] / "src" / "arc" / "code" / "app.py"
+    source = app_path.read_text(encoding="utf-8")
+    assert 'yield Static("CTX —", id="context-indicator")' in source

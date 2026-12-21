@@ -908,3 +908,13 @@ def test_core_marks_task_finished_only_after_a_nonempty_successful_result():
     assert 'elif cancelled:' in end
     assert 'active["status"] = "paused"' in end
     assert 'active["status"] = "blocked"' in end
+
+
+
+def test_full_tool_access_panel_is_expandable_and_shows_all_loaded_tool_names():
+    source = (Path(__file__).parents[1] / "src" / "arc" / "code" / "app.py").read_text(encoding="utf-8")
+    assert 'title="Full tool access", id="tool-access-panel", collapsed=True' in source
+    assert 'id="tool-access-details"' in source
+    assert 'detail_lines = ["ALLOWED TOOLS"]' in source
+    assert '"LOADED CAPABILITIES · "' in source
+    assert '"BLOCKED"' in source

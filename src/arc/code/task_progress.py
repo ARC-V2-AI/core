@@ -82,7 +82,11 @@ def format_capability_status(
         capability_summary += " · blocked: " + ", ".join(
             f"{name} ({str(reason)[:44]})" for name, reason in list(reasons.items())[:2]
         )
+    shown = allowed[:max_tools]
+    allowed_text = ", ".join(shown) or "none"
+    if len(allowed) > max_tools:
+        allowed_text += f", +{len(allowed) - max_tools} more"
     return "\n".join([
-        "ALLOWED NOW  " + (", ".join(allowed[:max_tools]) or "none"),
+        "ALLOWED NOW  " + allowed_text,
         "CAPABILITIES  " + capability_summary,
     ])

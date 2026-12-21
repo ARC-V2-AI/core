@@ -567,8 +567,8 @@ def test_arc_code_browser_tools_share_preflight_and_inspection():
     assert 'shutil.which("chromium")' in source
     assert "playwright.chromium.launch(**options)" in source
     assert "The browser runs on the host while the development server runs in an isolated sandbox" in source
-    screenshot = source.split("def browser_screenshot(", 1)[1].split("@tool", 1)[0]
-    assert "return browser_inspect(url, path=path, full_page=full_page)" in screenshot
+    assert '"inspect": ["browser_inspect"]' in source
+    assert "def browser_screenshot(" not in source
     assert "Install Playwright" in source
     assert "Do not try to install browser packages in the sandbox" in source
 

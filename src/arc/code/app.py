@@ -970,13 +970,22 @@ class CodingAgentApp(App[None]):
                      if item.get("role") == "user"),
                     "Continue the previous workspace task.",
                 )
+                def checkpoint_items(value: Any, limit: int = 8) -> list[str]:
+                    if isinstance(value, str):
+                        items = [value]
+                    elif isinstance(value, (list, tuple)):
+                        items = [str(item) for item in value]
+                    else:
+                        items = []
+                    return [item[:240] for item in items if item.strip()][-limit:]
+
                 summary = {
                     "goal": str(active.get("goal") or previous.get("goal") or latest_user)[:800],
-                    "constraints": list(active.get("constraints") or previous.get("constraints") or [])[:6],
-                    "important_facts": list(previous.get("important_facts") or [])[:6],
-                    "decisions": list(active.get("decisions") or previous.get("decisions") or [])[:6],
-                    "completed_tasks": list(active.get("completed_steps") or previous.get("completed_tasks") or [])[-8:],
-                    "open_tasks": list(active.get("open_tasks") or previous.get("open_tasks") or [])[:6],
+                    "constraints": checkpoint_items(active.get("constraints") or previous.get("constraints"), 6),
+                    "important_facts": checkpoint_items(active.get("artifacts") or previous.get("important_facts"), 6),
+                    "decisions": checkpoint_items(active.get("decisions") or previous.get("decisions"), 6),
+                    "completed_tasks": checkpoint_items(active.get("completed_steps") or previous.get("completed_tasks"), 8),
+                    "open_tasks": checkpoint_items(active.get("open_tasks") or previous.get("open_tasks"), 6),
                     "next_action": str(
                         active.get("next_action") or previous.get("next_action")
                         or "Inspect the current workspace state and continue from the latest request."
@@ -1370,10 +1379,6 @@ class CodingAgentApp(App[None]):
             self.main_agent.set_available_tools(base)
         finally:
             self._active_capabilities.clear()
-            try:
-                self.call_from_thread(self._set_task_hud_stage, "READY")
-            except Exception:
-                pass
 
     def _set_task_hud_stage(self, stage: str) -> None:
         try:
@@ -1384,14 +1389,17 @@ class CodingAgentApp(App[None]):
     def _update_task_hud(self, goal: str | None = None, stage: str | None = None) -> None:
         if goal is not None:
             self._current_task_goal = " ".join(str(goal).split())[:110]
-        active = {}
+        active: dict[str, Any] = {}
         if self.main_agent is not None:
-            candidate = getattr(self.main_agent, "task_state", {}).get("active_task", {})
+            state = getattr(self.main_agent, "task_state", {})
+            candidate = state.get("active_task", {}) if isinstance(state, dict) else {}
             if isinstance(candidate, dict):
                 active = candidate
         if not self._current_task_goal:
             self._current_task_goal = str(active.get("goal") or "No active task")[:110]
-        next_action = str(active.get("next_action") or "").strip()
+        active_goal = " ".join(str(active.get("goal") or "").split())[:110]
+        checkpoint_matches = bool(active_goal and active_goal == self._current_task_goal)
+        next_action = str(active.get("next_action") or "").strip() if checkpoint_matches else ""
         label = self._current_task_goal
         if next_action and label != "No active task":
             label = f"{label} · Next: {next_action}"
@@ -1401,7 +1409,7 @@ class CodingAgentApp(App[None]):
             pass
         if stage is not None:
             self._set_task_hud_stage(stage)
-        elif active.get("status") == "completed":
+        elif checkpoint_matches and active.get("status") == "completed":
             self._set_task_hud_stage("DONE")
 
     def _workspace_tools(self, *, read_only: bool = False) -> list[Any]:

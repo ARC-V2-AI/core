@@ -26,7 +26,7 @@ wheels = [
 
 [[package]]
 name = "arc-v2-core"
-version = "0.10.1"
+version = "0.11.0"
 source = { editable = "." }
 dependencies = [
     { name = "arc-v2-inference-client" },
@@ -67,8 +67,8 @@ requires-dist = [
 
 [[package]]
 name = "arc-v2-inference-client"
-version = "3.5.0"
-source = { git = "https://github.com/ARC-V2-AI/inference-client.git#e2fa8383e9888f3f832bce0b3a675d1136d39f73" }
+version = "3.8.0"
+source = { git = "https://github.com/ARC-V2-AI/inference-client.git#1e5d05880763765255750293d93767aeacfd2018" }
 dependencies = [
     { name = "httpx" },
     { name = "pydantic" },

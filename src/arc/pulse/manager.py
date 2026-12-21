@@ -109,12 +109,14 @@ class ServiceManager:
                 service.state = ServiceState.FAILED
 
                 if result is not None:
+                    service.last_error = result.traceback or result.error or result.outcome.value
                     logger.error(
                         "Service '%s' failed before becoming ready: %s",
                         service.config.name,
                         result.error or result.outcome.value,
                     )
                 else:
+                    service.last_error = "Process exited before the ready handshake completed."
                     logger.error(
                         "Service '%s' failed before becoming ready",
                         service.config.name,
@@ -157,9 +159,36 @@ class ServiceManager:
         service: ServiceInstance,
         wait_on_deps: bool,
     ) -> None:
-        await self.start(service)
-        if wait_on_deps:
-            await self.wait_ready(service)
+        # A service can exit while its first broker handshake is still being
+        # established (for example, a transient Unix-socket reset). Retry only
+        # that narrow startup window. Never restart a process that is still
+        # alive but merely slow to become ready.
+        max_attempts = 3 if wait_on_deps else 1
+        for attempt in range(1, max_attempts + 1):
+            await self.start(service)
+            if not wait_on_deps:
+                return
+            try:
+                await self.wait_ready(service)
+                return
+            except Exception as exc:
+                process = service.process
+                if process is None or process.is_alive() or attempt >= max_attempts:
+                    raise
+                service.last_error = str(exc)
+                logger.warning(
+                    "Service '%s' exited before readiness (PID %s, attempt %d/%d): %s; retrying startup",
+                    service.config.name,
+                    service.pid,
+                    attempt,
+                    max_attempts,
+                    str(service.last_error or exc)[:240],
+                )
+                process.close()
+                service.process = None
+                service.pid = None
+                service.state = ServiceState.STOPPED
+                await asyncio.sleep(0.2 * attempt)
 
     def check(
         self,

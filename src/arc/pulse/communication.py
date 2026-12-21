@@ -315,8 +315,18 @@ class CommunicationBroker:
                     await client.send(ProtocolErrorMessage(error=str(exc)[:2048]))
         except asyncio.CancelledError:
             raise
-        except (ConnectionError, BrokenPipeError, ConnectionResetError, OSError):
-            pass
+        except (ConnectionError, BrokenPipeError, ConnectionResetError, OSError) as exc:
+            if client is None:
+                logger.debug(
+                    "ARC communication connection reset before service Hello: %s",
+                    exc,
+                )
+            else:
+                logger.info(
+                    "ARC service %s disconnected from communication broker: %s",
+                    client.service_id,
+                    exc,
+                )
         except (ValidationError, ValueError) as exc:
             logger.warning("Rejected ARC communication connection: %s", exc)
             if client is None:

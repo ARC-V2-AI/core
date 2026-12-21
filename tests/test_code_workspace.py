@@ -918,3 +918,14 @@ def test_full_tool_access_panel_is_expandable_and_shows_all_loaded_tool_names():
     assert 'detail_lines = ["ALLOWED TOOLS"]' in source
     assert '"LOADED CAPABILITIES · "' in source
     assert '"BLOCKED"' in source
+
+
+
+def test_runtime_configuration_uses_shared_typed_constants():
+    source = (Path(__file__).parents[1] / "src" / "arc" / "code" / "app.py").read_text(encoding="utf-8")
+    assert "from arc_v2_util.constants import Constant" in source
+    assert 'ARC_RUNTIME_URL = Constant(default="http://127.0.0.1:7842")' in source
+    assert "ARC_RUNTIME_N_CTX = Constant(default=16_384, type=int)" in source
+    assert 'os.getenv("XDG_CURRENT_DESKTOP", "")' in source
+    assert 'os.getenv("ARC_RUNTIME_URL"' not in source
+    assert 'os.getenv("ARC_RUNTIME_N_CTX"' not in source

@@ -103,6 +103,21 @@ def _process_dedupe_key(command: str, cwd: str) -> str:
     return f"command:{cwd.strip().rstrip('/') or '.'}:{normalized}"
 
 
+def _looks_like_long_running_server(command: str) -> bool:
+    """Recognize common dev-server invocations that must not use run_command."""
+    patterns = (
+        r"\bhttp\.server\b",
+        r"\b(npm|pnpm|yarn|bun)\s+(run\s+)?(dev|start|serve)\b",
+        r"\b(vite|next\s+dev|nuxt\s+dev|astro\s+dev|webpack-dev-server)\b",
+        r"\buvicorn\b.*(?:--reload|--host|--port)",
+        r"\bflask\s+run\b",
+        r"\bmanage\.py\s+runserver\b",
+        r"\bphp\s+-S\b",
+        r"\bserve\s+-l\b",
+    )
+    return any(re.search(pattern, command, re.IGNORECASE) for pattern in patterns)
+
+
 def _extract_file_paths_from_paste(value: str) -> list[str]:
     """Extract local file URIs/absolute paths from terminal bracketed paste."""
     paths: list[str] = []
@@ -888,7 +903,7 @@ class CodingAgentApp(App[None]):
     #task-hud-goal { width: 1fr; height: 1; color: #9fb3cc; }
     #task-hud-stage { width: 24; height: 1; color: #7dd3fc; text-style: bold; content-align: right middle; }
 
-    #stream-header { height: 3; min-height: 3; align-vertical: middle; }
+    #stream-header { height: 2; min-height: 2; align-vertical: middle; }
     #stream-marker { width: 2; color: #64748b; }
     #stream-status { width: 1fr; color: #9fb3cc; }
     #context-indicator { width: auto; min-width: 10; color: #93c5fd; text-style: bold; content-align: right middle; }
@@ -2155,6 +2170,21 @@ class CodingAgentApp(App[None]):
             timeout = max(1, min(int(timeout_seconds), 180))
             settings = dict(self._current_settings)
             execution_mode = str(settings.get("execution_mode", "build"))
+            if _looks_like_long_running_server(command):
+                return {
+                    "ok": False,
+                    "denied": True,
+                    "wrong_tool": True,
+                    "message": (
+                        "This looks like a long-running development server. Do not use run_command: "
+                        "it waits for a process to exit and can occupy the agent. "
+                        + (
+                            "Use start_process, then wait_for_process with the server port."
+                            if execution_mode == "work"
+                            else "Managed server processes are available in Auto · sandbox mode; switch modes before starting a preview."
+                        )
+                    ),
+                }
             approval_mode = "none" if execution_mode == "work" else str(settings.get("approval_mode", "manual"))
             proposal = f"Working directory: {self.workspace}\nTimeout: {timeout}s\n\n{command}"
             if execution_mode == "work":

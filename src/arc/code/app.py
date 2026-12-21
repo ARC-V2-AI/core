@@ -400,6 +400,10 @@ class CodingAgentApp(App[None]):
     #main-pane { height: 1fr; padding: 0 1 1 1; border: round #26364a; background: #0d1425; }
     #topbar { height: 3; min-height: 3; align-vertical: middle; }
     #project-label { width: 1fr; color: #dce5f2; text-style: bold; content-align: left middle; }
+    #context-indicator { width: auto; min-width: 20; height: 3; content-align: center middle; color: #94a3b8; padding: 0 1; border: round #26364a; margin-right: 1; }
+    #context-indicator.context-warning { color: #fbbf24; border: round #a16207; }
+    #context-indicator.context-critical { color: #f87171; border: round #991b1b; }
+    #compact-context { width: 11; height: 3; margin-right: 1; }
     #execution-mode { width: 23; }
     #settings-button { width: 12; margin-right: 1; }
     #stop { display: none; min-width: 12; }
@@ -512,6 +516,8 @@ class CodingAgentApp(App[None]):
         with Vertical(id="main-pane"):
             with Horizontal(id="topbar"):
                 yield Static(f"ARC  /  {self.workspace.name}", id="project-label")
+                yield Static("CTX —", id="context-indicator", markup=False)
+                yield Button("Compact", id="compact-context", tooltip="Compact context now, or queue compaction for the next safe tool-cycle boundary.")
                 yield Button("Settings", id="settings-button")
                 yield Select(
                     [("Auto · sandbox", "work"), ("Ask before actions", "build"), ("Plan", "plan")],
@@ -1031,6 +1037,8 @@ class CodingAgentApp(App[None]):
             memory_limit=5,
             memory_max_chars=3500,
             enable_notes=True,
+            compaction_enabled=True,
+            compaction_threshold=0.70,
             trace_callback=lambda event: self._trace_callback("MAIN", event),
         )
 
@@ -1896,6 +1904,17 @@ class CodingAgentApp(App[None]):
             self.call_from_thread(self._set_stream_status, "Thinking", "THINKING")
         elif event_type == "runtime_request_submitted":
             self.call_from_thread(self._set_stream_status, "Waiting for model", "THINKING")
+        elif event_type == "context_usage_updated":
+            self.call_from_thread(self._update_context, agent_name, dict(event.data or {}))
+        elif event_type == "context_budget_adjusted":
+            effective = event.data.get("effective_tokens")
+            self.call_from_thread(
+                self._set_stream_status,
+                f"Adjusting output budget · {effective} tokens",
+                "CONTEXT",
+            )
+        elif event_type == "context_manual_compaction_requested":
+            self.call_from_thread(self._set_stream_status, "Compaction queued for a safe boundary", "CONTEXT")
         elif event_type == "context_compaction_started":
             self.call_from_thread(self._set_stream_status, "Preparing context", "CONTEXT")
         elif event_type == "context_compaction_completed":
@@ -2491,7 +2510,8 @@ class CodingAgentApp(App[None]):
         margin = data.get("safety_margin_tokens", 0)
         fits = data.get("fits")
         if agent_name == "MAIN":
-            percentage = float(prompt) / float(window) if prompt is not None and window else 0.0
+            percentage = float(data.get("utilization") or (float(prompt) / max(1.0, float(window or 1))))
+            self._update_context_indicator(data, percentage=percentage)
             self.query_one("#token-status", Static).update(
                 f"MAIN CONTEXT   {self._fmt_int(prompt)} / {self._fmt_int(window)} tokens  ({percentage:.0%})\n"
                 f"{self._bar(prompt, window, 20)}\n"
@@ -2504,6 +2524,31 @@ class CodingAgentApp(App[None]):
                 f"Prompt: {self._fmt_int(prompt)}  |  available: {self._fmt_int(remaining)}\n"
                 f"Output reserved: {self._fmt_int(output)}  |  fit: {fits if fits is not None else 'not reported'}"
             )
+
+    def _update_context_indicator(self, data: dict[str, Any], *, percentage: float | None = None) -> None:
+        indicator = self.query_one("#context-indicator", Static)
+        prompt = data.get("prompt_tokens")
+        window = data.get("context_window") or data.get("configured_context_limit")
+        remaining = data.get("remaining_tokens")
+        if percentage is None:
+            if data.get("utilization") is not None:
+                percentage = float(data["utilization"])
+            elif prompt is not None and window:
+                reserved = int(data.get("max_output_tokens", 0) or 0) + int(data.get("safety_margin_tokens", 0) or 0)
+                percentage = float(prompt) / max(1, int(window) - reserved)
+            else:
+                percentage = 0.0
+        percentage = max(0.0, float(percentage))
+        if prompt is None or window is None:
+            indicator.update("CTX —")
+        else:
+            suffix = " · compacting soon" if data.get("compaction_approaching") else f" · {self._fmt_int(remaining)} free"
+            indicator.update(f"CTX {percentage:.0%}{suffix}")
+        indicator.remove_class("context-warning", "context-critical")
+        if data.get("fits") is False or percentage >= 0.85:
+            indicator.add_class("context-critical")
+        elif data.get("compaction_approaching") or percentage >= 0.60:
+            indicator.add_class("context-warning")
 
     @staticmethod
     def _fmt_int(value: Any) -> str:
@@ -2544,6 +2589,14 @@ class CodingAgentApp(App[None]):
             )
         if agent_name == "MAIN":
             percentage = usage["prompt_tokens"] / float(window) if window else 0.0
+            context.update({
+                "prompt_tokens": usage["prompt_tokens"],
+                "remaining_tokens": remaining,
+                "utilization": percentage,
+                "context_window": window,
+                "compaction_approaching": percentage >= 0.60,
+            })
+            self._update_context_indicator(context, percentage=percentage)
             self.query_one("#token-status", Static).update(
                 f"MAIN CONTEXT   {self._fmt_int(usage['prompt_tokens'])} / {self._fmt_int(window)} tokens  ({percentage:.0%})\n"
                 f"{self._bar(usage['prompt_tokens'], window, 20)}\n"
@@ -3125,6 +3178,9 @@ class CodingAgentApp(App[None]):
         self._activity_order.clear()
         self.query_one("#activity-events", DataTable).clear(columns=False)
         self._show_activity_detail({"event": "New session", "state": "INFO"})
+        self._last_context = {}
+        self.query_one("#context-indicator", Static).update("CTX —")
+        self.query_one("#context-indicator", Static).remove_class("context-warning", "context-critical")
         self._pending_attachment_context = ""
         self._write_log(f"New session · {self.session_id}", "#86efac")
         self._update_history_count()
@@ -3140,11 +3196,7 @@ class CodingAgentApp(App[None]):
             self._write_log(f"Session saved · {record.id}", "#86efac")
             return True
         if command == "/compact":
-            try:
-                result = self.main_agent.compact()
-                self._write_log(f"Context compacted · {json.dumps(result, ensure_ascii=False, default=str)[:700]}", "#86efac")
-            except Exception as exc:
-                self._write_log(f"Compaction unavailable: {exc}", "#fca5a5")
+            self.action_compact_context()
             return True
         if command == "/plan":
             self.query_one("#execution-mode", Select).value = "plan"
@@ -3239,6 +3291,45 @@ class CodingAgentApp(App[None]):
         self._busy = True
         self._run_prompt_worker(prompt, dict(self._current_settings))
 
+    def action_compact_context(self) -> None:
+        if self.main_agent is None:
+            self._write_log("Context management is not ready yet.", "#fca5a5")
+            return
+        if self._busy:
+            request = getattr(self.main_agent, "request_compaction", None)
+            if not callable(request):
+                self._write_log("This inference-client version does not support queued compaction.", "#fca5a5")
+                return
+            request()
+            self._write_log("Context compaction queued · it will run after the current tool cycle.", "#fbbf24")
+            return
+        compact_now = getattr(self.main_agent, "compact_now", None)
+        if not callable(compact_now):
+            self._write_log("This inference-client version does not support adaptive compaction.", "#fca5a5")
+            return
+        settings = self._settings()
+        overrides = {
+            key: settings[key] for key in (
+                "max_output_tokens", "max_tool_call_tokens", "context_limit",
+                "context_overflow", "reasoning_effort", "temperature",
+            )
+        }
+        try:
+            result = compact_now(overrides)
+            if result.get("compacted"):
+                self._write_log(
+                    f"Context compacted · {result.get('strategy', 'checkpoint')} · "
+                    f"{result.get('archived_messages', 0)} messages archived.",
+                    "#86efac",
+                )
+            else:
+                self._write_log(
+                    f"Context unchanged · {result.get('reason', 'no safe compaction available')}",
+                    "#94a3b8",
+                )
+        except Exception as exc:
+            self._write_log(f"Context compaction failed: {type(exc).__name__}: {exc}", "#fca5a5")
+
     def action_cancel_task(self) -> None:
         if not self._busy:
             return
@@ -3287,6 +3378,8 @@ class CodingAgentApp(App[None]):
             self.push_screen(AttachmentScreen(), callback=self._on_attachment_selected)
         elif event.button.id == "settings-button":
             self.action_toggle_settings()
+        elif event.button.id == "compact-context":
+            self.action_compact_context()
         elif event.button.id == "settings-close":
             self.action_close_settings()
         elif event.button.id == "stop":

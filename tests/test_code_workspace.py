@@ -454,3 +454,16 @@ def test_settings_drawer_uses_supported_textual_overlay_layout():
     declarations = [line.strip() for line in css.splitlines()]
     assert not any(line.startswith("top:") for line in declarations)
     assert not any(line.startswith("right:") for line in declarations)
+
+
+
+def test_context_governor_is_visible_and_manual_compaction_is_wired():
+    source = Path(__file__).parents[1] / "src" / "arc" / "code" / "app.py"
+    text = source.read_text(encoding="utf-8")
+    assert 'id="context-indicator"' in text
+    assert 'id="compact-context"' in text
+    assert 'event_type == "context_usage_updated"' in text
+    assert 'def action_compact_context(self)' in text
+    assert "request_compaction" in text
+    assert "compact_now" in text
+    assert "compaction_threshold=0.70" in text

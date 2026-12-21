@@ -25,7 +25,7 @@ The model requests a capability only when the current step needs it:
 | Capability | Tools | Harness gate |
 |---|---|---|
 | `execute` | `run_command`, `start_process`, process status/output/stop | Disabled in Plan mode |
-| `inspect` | `browser_screenshot`, `browser_inspect` | Host Playwright + Chromium preflight |
+| `inspect` | `browser_inspect` (screenshot + diagnostics) | Host Playwright + Chromium preflight |
 | `git` | `git_status`, `git_diff` | Workspace repository checks |
 | `ask_user` | `ask_user` | Typed question renderer |
 | `delegate` | `delegate_to_subagent` | Subagent runtime available |

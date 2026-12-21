@@ -92,11 +92,17 @@ context. A missing old Runtime context is not treated as loss of the saved sessi
 
 ## Runtime service startup
 
-Pulse retries up to two times only if a service process exits before reporting ready.
-A process which is still alive but slow to initialize is not killed or restarted by
-this retry path. The warning records service name, PID, attempt and startup failure.
-This is a bounded recovery for transient broker/socket startup failures, not a
-substitute for fixing a persistent protocol or broker problem.
+The Service Runner retries up to three times during the initial Hello/HelloAck
+exchange when the broker socket resets, closes before acknowledgement, or is still
+starting. An explicit negative HelloAck is treated as a configuration/protocol error
+and is not retried. RPC and event messages are not blindly replayed after an established
+connection drops because their processing outcome may be unknown.
+
+Pulse additionally retries up to two times only if a service process exits before
+reporting ready. A process which is still alive but slow to initialize is not killed
+or restarted by this retry path. The warning records service name, PID, attempt and
+startup failure. These bounded startup recoveries do not replace fixing a persistent
+protocol or broker problem.
 
 ## Small-model guardrails
 

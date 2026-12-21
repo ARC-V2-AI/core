@@ -13,6 +13,7 @@ TASK_PHASE_LABELS = {
     "understand": "UNDERSTAND",
     "discover": "DISCOVER",
     "plan": "PLAN",
+    "setup": "SETUP",
     "implement": "IMPLEMENT",
     "test": "TEST",
     "preview": "PREVIEW",
@@ -35,6 +36,8 @@ def phase_for_tool(name: str, arguments: dict[str, Any] | None = None) -> str | 
         return "implement"
     if tool_name == "run_command":
         command = str(args.get("command") or "").casefold()
+        if re.search(r"\bpip(?:3(?:\.\d+)?)?\s+install\b|\bpython(?:3)?\s+-m\s+pip\s+install\b", command):
+            return "setup"
         if re.search(r"\b(pytest|unittest|npm\s+test|pnpm\s+test|yarn\s+test|cargo\s+test|ruff|mypy|basedpyright)\b", command):
             return "test"
         if re.search(r"\b(build|compile|check|lint|typecheck)\b", command):

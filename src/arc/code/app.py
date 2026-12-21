@@ -1312,6 +1312,111 @@ class CodingAgentApp(App[None]):
                 }
 
         @tool
+        def browser_inspect(
+            url: str, path: str = "artifacts/browser-inspection.png", full_page: bool = True
+        ) -> dict[str, Any]:
+            """Inspect a rendered localhost web UI with a screenshot, DOM text and browser diagnostics."""
+            parsed = urlparse(url)
+            if parsed.scheme not in {"http", "https"} or parsed.hostname not in {"localhost", "127.0.0.1", "::1"}:
+                return {
+                    "ok": False, "denied": True,
+                    "message": "Browser inspection is restricted to localhost/127.0.0.1/::1 URLs.",
+                }
+            target = self._resolve_workspace_path(path)
+            if target.suffix.casefold() != ".png" or is_sensitive_path(target):
+                return {"ok": False, "message": "Screenshot path must be a non-sensitive .png workspace path."}
+            try:
+                from playwright.sync_api import sync_playwright
+            except ImportError:
+                return {
+                    "ok": False, "missing_dependency": "playwright",
+                    "message": "Install Playwright and its Chromium browser in the host environment to enable browser inspection.",
+                }
+
+            share_network = bool(self._current_settings.get("share_network", False))
+            console_errors: list[str] = []
+            page_errors: list[str] = []
+            failed_requests: list[str] = []
+            target.parent.mkdir(parents=True, exist_ok=True)
+            browser = None
+            try:
+                with sync_playwright() as playwright:
+                    browser = playwright.chromium.launch(headless=True)
+                    page = browser.new_page(
+                        viewport={"width": 1440, "height": 900},
+                        device_scale_factor=1,
+                    )
+
+                    def restrict_requests(route) -> None:
+                        request_url = urlparse(route.request.url)
+                        local = request_url.hostname in {"localhost", "127.0.0.1", "::1"}
+                        if local or share_network:
+                            route.continue_()
+                        else:
+                            route.abort()
+
+                    page.route("**/*", restrict_requests)
+                    page.on(
+                        "console",
+                        lambda message: console_errors.append(message.text[:500])
+                        if message.type == "error" else None,
+                    )
+                    page.on("pageerror", lambda error: page_errors.append(str(error)[:500]))
+                    page.on(
+                        "requestfailed",
+                        lambda request: failed_requests.append(
+                            f"{request.method} {request.url[:300]} · {request.failure or 'failed'}"
+                        ),
+                    )
+                    response = page.goto(url, wait_until="domcontentloaded", timeout=20_000)
+                    page.wait_for_timeout(500)
+                    title = page.title()
+                    status = response.status if response is not None else None
+                    dom_snapshot = page.locator("body").inner_text(timeout=5_000)[:12_000]
+                    metrics = page.evaluate("""() => ({
+                        viewportWidth: window.innerWidth,
+                        viewportHeight: window.innerHeight,
+                        documentWidth: document.documentElement.scrollWidth,
+                        documentHeight: document.documentElement.scrollHeight,
+                        horizontalOverflow: document.documentElement.scrollWidth > window.innerWidth
+                    })""")
+                    page.screenshot(
+                        path=str(target), full_page=bool(full_page), animations="disabled"
+                    )
+                    browser.close()
+                    browser = None
+                return {
+                    "ok": True,
+                    "url": url,
+                    "title": title,
+                    "http_status": status,
+                    "screenshot": str(target.relative_to(self.workspace)),
+                    "screenshot_bytes": target.stat().st_size,
+                    "layout_metrics": metrics,
+                    "dom_snapshot": dom_snapshot,
+                    "console_errors": console_errors[-20:],
+                    "page_errors": page_errors[-20:],
+                    "failed_requests": failed_requests[-20:],
+                    "offsite_requests_allowed": share_network,
+                    "next_step": "Read the screenshot PNG with read_file and fix only concrete visual or browser errors.",
+                }
+            except Exception as exc:
+                return {
+                    "ok": False,
+                    "error": type(exc).__name__,
+                    "message": str(exc)[:800],
+                    "console_errors": console_errors[-20:],
+                    "page_errors": page_errors[-20:],
+                    "failed_requests": failed_requests[-20:],
+                }
+            finally:
+                if browser is not None:
+                    try:
+                        browser.close()
+                    except Exception:
+                        pass
+
+        @tool
         def run_command(command: str, timeout_seconds: int = 90) -> dict[str, Any]:
             """Run a shell command inside the SDK Bubblewrap sandbox in Auto mode; Ask mode prompts before host execution."""
             if getattr(self, "_plan_mode", False):
@@ -1577,7 +1682,7 @@ class CodingAgentApp(App[None]):
             return tools
         return tools + [
             write_file, edit_file, run_command, start_process, process_status,
-            process_output, stop_process, browser_screenshot,
+            process_output, stop_process, browser_screenshot, browser_inspect,
         ]
 
     def _delegate_tool(self):

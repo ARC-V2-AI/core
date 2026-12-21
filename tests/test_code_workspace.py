@@ -547,6 +547,7 @@ def test_arc_code_starts_with_minimal_context_and_stages_capabilities():
     assert 'def project_memory(' in source
     assert 'memory=False' in block
     assert 'def request_capability(' in source
+    assert 'Host browser inspection needs the Network toggle' in source
     assert 'def _reset_tool_capabilities(' in source
     assert 'registry = getattr(agent, "available_tools", agent.tools)' in source
 

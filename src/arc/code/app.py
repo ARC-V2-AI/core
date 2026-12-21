@@ -1318,7 +1318,10 @@ class CodingAgentApp(App[None]):
             self.main_agent.set_available_tools(self._base_tool_names)
         finally:
             self._active_capabilities.clear()
-            self._set_task_hud_stage("READY")
+            try:
+                self.call_from_thread(self._set_task_hud_stage, "READY")
+            except Exception:
+                pass
 
     def _set_task_hud_stage(self, stage: str) -> None:
         try:
@@ -1557,33 +1560,10 @@ class CodingAgentApp(App[None]):
             target = self._resolve_workspace_path(path)
             if target.suffix.casefold() != ".png" or is_sensitive_path(target):
                 return {"ok": False, "message": "Screenshot path must be a non-sensitive .png workspace path."}
-            try:
-                from playwright.sync_api import sync_playwright
-            except ImportError:
-                return {
-                    "ok": False, "missing_dependency": "playwright",
-                    "message": "Install Playwright and its Chromium browser in the host environment to enable browser_screenshot.",
-                }
-            target.parent.mkdir(parents=True, exist_ok=True)
-            try:
-                with sync_playwright() as playwright:
-                    browser = playwright.chromium.launch(headless=True)
-                    page = browser.new_page(viewport={"width": 1440, "height": 900}, device_scale_factor=1)
-                    response = page.goto(url, wait_until="domcontentloaded", timeout=20_000)
-                    page.wait_for_timeout(500)
-                    page.screenshot(path=str(target), full_page=bool(full_page), animations="disabled")
-                    title = page.title()
-                    status = response.status if response is not None else None
-                    browser.close()
-                return {
-                    "ok": True, "url": url, "path": str(target.relative_to(self.workspace)),
-                    "title": title, "http_status": status, "bytes": target.stat().st_size,
-                }
-            except Exception as exc:
-                return {
-                    "ok": False, "error": type(exc).__name__, "message": str(exc)[:800],
-                    "hint": "Check that the dev server is running and that sandbox network sharing is enabled for localhost preview.",
-                }
+            # Keep screenshot and inspection on the same host-side browser path.
+            # This avoids separate availability behavior and gives the agent one
+            # consistent diagnostic result to act on.
+            return browser_inspect(url, path=path, full_page=full_page)
 
         @tool
         def browser_inspect(

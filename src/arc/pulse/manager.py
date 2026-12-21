@@ -109,12 +109,14 @@ class ServiceManager:
                 service.state = ServiceState.FAILED
 
                 if result is not None:
+                    service.last_error = result.traceback or result.error or result.outcome.value
                     logger.error(
                         "Service '%s' failed before becoming ready: %s",
                         service.config.name,
                         result.error or result.outcome.value,
                     )
                 else:
+                    service.last_error = "Process exited before the ready handshake completed."
                     logger.error(
                         "Service '%s' failed before becoming ready",
                         service.config.name,
@@ -180,7 +182,7 @@ class ServiceManager:
                     service.pid,
                     attempt,
                     max_attempts,
-                    str(exc)[:240],
+                    str(service.last_error or exc)[:240],
                 )
                 process.close()
                 service.process = None

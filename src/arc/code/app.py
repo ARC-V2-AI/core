@@ -1359,13 +1359,20 @@ class CodingAgentApp(App[None]):
             )
             with sync_playwright() as playwright:
                 managed_browser = Path(playwright.chromium.executable_path)
-            if not system_browser and not managed_browser.is_file():
-                self._browser_preflight_cache = (
-                    False,
-                    "Playwright is installed, but no host Chromium browser is available. Install Chromium outside the sandbox.",
-                )
-            else:
-                self._browser_preflight_cache = (True, None)
+                if not system_browser and not managed_browser.is_file():
+                    self._browser_preflight_cache = (
+                        False,
+                        "Playwright is installed, but no host Chromium browser is available. Install Chromium outside the sandbox.",
+                    )
+                else:
+                    # Check actual launchability: an executable can exist yet
+                    # fail in the host environment due to missing libraries.
+                    options = {"headless": True}
+                    if system_browser:
+                        options["executable_path"] = system_browser
+                    browser = playwright.chromium.launch(**options)
+                    browser.close()
+                    self._browser_preflight_cache = (True, None)
         except Exception as exc:
             self._browser_preflight_cache = (
                 False, f"Host browser preflight failed: {type(exc).__name__}: {str(exc)[:240]}"
@@ -1733,6 +1740,11 @@ class CodingAgentApp(App[None]):
                     "console_errors": console_errors[-20:],
                     "page_errors": page_errors[-20:],
                     "failed_requests": failed_requests[-20:],
+                    "next_step": (
+                        "The browser runs on the host while the development server runs in an isolated sandbox. Enable the Network toggle, restart the dev server, then retry browser_inspect once."
+                        if not share_network and parsed.hostname in {"localhost", "127.0.0.1", "::1"}
+                        else "Do not repeatedly reinstall or relaunch the browser. Use the reported diagnostics or ask the user for help."
+                    ),
                 }
             finally:
                 if browser is not None:

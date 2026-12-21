@@ -1799,7 +1799,7 @@ class CodingAgentApp(App[None]):
             )
         try:
             self.query_one("#task-capability-status", Static).update(rendered)
-            self.query_one("#tool-access-details", Static).update("\\n".join(detail_lines))
+            self.query_one("#tool-access-details", Static).update("\n".join(detail_lines))
         except Exception:
             pass
 

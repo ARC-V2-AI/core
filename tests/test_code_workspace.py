@@ -988,3 +988,17 @@ def test_execution_modes_have_explicit_user_facing_behavior_descriptions() -> No
     assert "Autonomous · completes the task independently" in source
     assert "Plan · research, compare and prepare a proposal" in source
 
+
+
+def test_subagent_panel_is_visible_inline_during_and_after_delegation() -> None:
+    app_path = Path(__file__).parents[1] / "src" / "arc" / "code" / "app.py"
+    source = app_path.read_text(encoding="utf-8")
+    chat = source.split('with Vertical(id="chat-scroll"):', 1)[1].split('with Vertical(id="stream-panel"):', 1)[0]
+    side = source.split('with Vertical(id="side-pane"):', 1)[1].split('with Vertical(id="settings-overlay-host"):', 1)[0]
+    assert 'with Vertical(id="subagent-panel"):' in chat
+    assert 'with Vertical(id="subagent-panel"):' not in side
+    assert 'panel.display = True' in source.split("def _set_subagent_state", 1)[1].split("def _set_subagent_task", 1)[0]
+    assert "#subagent-panel { display: none;" in source
+    assert 'id="subagent-preview"' in chat
+    assert 'id="subagent-context-panel"' in chat
+

@@ -254,6 +254,9 @@ def test_clear_tool_call_cards_reuses_placeholder_without_remounting_it() -> Non
         def remove(self) -> None:
             self.removed = True
 
+        def update(self, _value: str) -> None:
+            pass
+
     class FakeFeed:
         def __init__(self) -> None:
             self.placeholder = FakeWidget("tool-call-empty")
@@ -267,6 +270,7 @@ def test_clear_tool_call_cards_reuses_placeholder_without_remounting_it() -> Non
     class FakeApp:
         def __init__(self) -> None:
             self.feed = FakeFeed()
+            self.tool_call_count = FakeWidget("tool-call-count")
             self._tool_call_widgets = {"call-1": object()}
             self._tool_call_order = ["call-1"]
             self._tool_call_started_at = {"call-1": 1.0}
@@ -274,6 +278,8 @@ def test_clear_tool_call_cards_reuses_placeholder_without_remounting_it() -> Non
             self._active_tool_call_id = "call-1"
 
         def query_one(self, selector: str, _widget_type: type) -> FakeWidget | FakeFeed:
+            if selector == "#tool-call-count":
+                return self.tool_call_count
             assert selector == "#tool-call-feed"
             return self.feed
 

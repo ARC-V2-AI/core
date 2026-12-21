@@ -320,34 +320,62 @@ class AttachmentScreen(ModalScreen[str | None]):
             self._browse_file()
 
     def _browse_file(self) -> None:
-        candidates = [
-            ("zenity", ["zenity", "--file-selection", "--title=Add attachment"]),
-            ("kdialog", ["kdialog", "--getopenfilename", str(Path.home()), "All files (*)"]),
-        ]
+        desktop = os.getenv("XDG_CURRENT_DESKTOP", "").casefold()
+        kde = "kde" in desktop or "plasma" in desktop
+        kdialog = ("kdialog", ["kdialog", "--getopenfilename", str(Path.home()), "All files (*)"])
+        zenity = ("zenity", ["zenity", "--file-selection", "--title=Add attachment"])
+        candidates = [kdialog, zenity] if kde else [zenity, kdialog]
+        errors: list[str] = []
         for executable, command in candidates:
             if shutil.which(executable) is None:
                 continue
             try:
-                result = subprocess.run(
-                    command,
-                    capture_output=True,
-                    text=True,
-                    timeout=120,
-                    check=False,
-                )
+                result = subprocess.run(command, capture_output=True, text=True, timeout=120, check=False)
             except (OSError, subprocess.TimeoutExpired) as exc:
-                self.query_one("#attachment-help", Static).update(
-                    f"File chooser failed: {exc}. Paste or drop a path into the field."
-                )
-                return
+                errors.append(f"{executable}: {exc}")
+                continue
             if result.returncode == 0 and result.stdout.strip():
                 self.query_one("#attachment-path", Input).value = result.stdout.strip()
                 return
-            if result.returncode == 1:
+            if result.returncode in {1, 255} and not result.stderr.strip():
                 return
-        self.query_one("#attachment-help", Static).update(
-            "No zenity or kdialog file chooser was found. Drop a file into the field or paste its path."
+            if result.stderr.strip():
+                errors.append(f"{executable}: {result.stderr.strip()[:240]}")
+
+        qt_script = (
+            "try:\\n"
+            " from PySide6.QtWidgets import QApplication, QFileDialog\\n"
+            "except ImportError:\\n"
+            " try:\\n  from PyQt6.QtWidgets import QApplication, QFileDialog\\n"
+            " except ImportError:\\n  from PyQt5.QtWidgets import QApplication, QFileDialog\\n"
+            "app=QApplication([]); selected=QFileDialog.getOpenFileName(None, 'Add attachment')[0]\\n"
+            "if selected: print(selected)\\n"
         )
+        tk_script = (
+            "import tkinter as tk; from tkinter import filedialog; "
+            "root=tk.Tk(); root.withdraw(); root.attributes('-topmost', True); "
+            "selected=filedialog.askopenfilename(title='Add attachment'); "
+            "print(selected) if selected else None; root.destroy()"
+        )
+        for name, command in (
+            ("Qt", ["python3", "-c", qt_script]),
+            ("Tk", ["python3", "-c", tk_script]),
+        ):
+            try:
+                result = subprocess.run(command, capture_output=True, text=True, timeout=120, check=False)
+            except (OSError, subprocess.TimeoutExpired) as exc:
+                errors.append(f"{name}: {exc}")
+                continue
+            if result.returncode == 0 and result.stdout.strip():
+                self.query_one("#attachment-path", Input).value = result.stdout.strip()
+                return
+            if result.stderr.strip():
+                errors.append(f"{name}: {result.stderr.strip()[:240]}")
+
+        detail = "No working desktop file chooser was found. Paste a path or drop a file into the field."
+        if errors:
+            detail += " Last errors: " + " | ".join(errors[-2:])
+        self.query_one("#attachment-help", Static).update(detail)
 
     def action_cancel(self) -> None:
         self.dismiss(None)
@@ -1384,7 +1412,53 @@ class CodingAgentApp(App[None]):
             result["stdout"] = str(result.get("stdout", ""))[:max(1, min(int(max_chars), 20_000))]
             return result
 
-        tools = [list_files, read_file, search_text, git_status, git_diff]
+        @tool
+        def web_search(query: str, max_results: int = 6) -> dict[str, Any]:
+            """Search the public web with DuckDuckGo. Requires host network sharing in ARC Code Settings."""
+            query = str(query).strip()
+            if not query:
+                return {"ok": False, "error": "query_empty", "message": "A non-empty search query is required."}
+            if not bool(self._current_settings.get("share_network", False)):
+                return {
+                    "ok": False, "denied": True, "error": "network_disabled",
+                    "message": "Web search is disabled while host network sharing is off. Ask the user to enable Network in ARC Code before searching.",
+                }
+            limit = max(1, min(int(max_results), 10))
+            url = "https://lite.duckduckgo.com/lite/?" + urlencode({"q": query})
+            request = URLRequest(
+                url,
+                headers={"User-Agent": "Mozilla/5.0 (compatible; ARC-Code/1.0)", "Accept": "text/html"},
+            )
+            try:
+                with urlopen(request, timeout=15) as response:
+                    if int(getattr(response, "status", 200)) != 200:
+                        return {"ok": False, "error": "search_http_error", "status": response.status}
+                    document = response.read(2_000_000).decode("utf-8", errors="replace")
+                parser = _DuckDuckGoResultParser()
+                parser.feed(document)
+                results: list[dict[str, str]] = []
+                seen: set[str] = set()
+                for item in parser.results:
+                    raw_url = item["url"]
+                    if raw_url.startswith("//"):
+                        raw_url = "https:" + raw_url
+                    parsed = urlparse(raw_url)
+                    if parsed.netloc.endswith("duckduckgo.com") and parsed.path.startswith("/l/"):
+                        raw_url = parse_qs(parsed.query).get("uddg", [raw_url])[0]
+                    if not raw_url.startswith(("https://", "http://")) or raw_url in seen:
+                        continue
+                    seen.add(raw_url)
+                    results.append({"title": item["title"][:240], "url": raw_url})
+                    if len(results) >= limit:
+                        break
+                return {
+                    "ok": bool(results), "query": query, "provider": "DuckDuckGo",
+                    "results": results, "message": None if results else "No results were extracted from the search page.",
+                }
+            except Exception as exc:
+                return {"ok": False, "error": type(exc).__name__, "message": str(exc)[:400]}
+
+        tools = [list_files, read_file, search_text, web_search, git_status, git_diff]
         if read_only:
             return tools
         return tools + [
@@ -2556,10 +2630,6 @@ class CodingAgentApp(App[None]):
             self.query_one("#record-voice", Button).disabled = True
             self._stop_voice_recording_worker()
             return
-        if self._attachment_busy:
-            self._write_log("Wait for the current attachment to finish first.", "#fbbf24")
-            return
-
         recorder = shutil.which("arecord")
         command: list[str]
         if recorder:

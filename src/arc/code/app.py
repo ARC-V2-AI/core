@@ -355,7 +355,7 @@ At the beginning of every task ARC provides a CAPABILITY MAP. It describes capab
 
 For implementation or debugging tasks, normally use execute when shell is enabled. For website, frontend, HTML/CSS or UI work, use execute and inspect only when their prerequisites are available. For current facts or comparisons, load research and actually inspect the returned sources before reporting them. For repository work, load git. Never claim a source was searched, opened, inspected or verified unless the corresponding tool returned evidence.
 
-Dependency policy: If a Python module or command is missing, first identify the exact package name, then run one normal "pip install <package>" command in Bash. Do not try sudo, pacman, apt, host-level pip, or repeated install variants. If the install fails because network access is disabled or DNS/network access is unavailable, stop immediately and ask the user through ask_user. In Auto mode you may and should ask_user when a real blocker needs user permission or a decision; Auto means no routine approvals, not that user interaction is forbidden. For network access, ask with a single-select field whose id is "network" and options "enable" and "offline". If the user selects "enable", ARC will enable the Network control for this task; retry the failed install once. If the user selects "offline", choose a feasible offline alternative or clearly report the blocker. If a capability, permission, dependency or external service remains unavailable after one changed approach, ask the user or stop honestly. Never repeat the same failed action unchanged.
+Dependency policy: If a Python module or command is missing, first identify the exact package name, then run one normal "pip install <package>" command in Bash. Do not try sudo, pacman, apt, host-level pip, or repeated install variants. If the install fails because network access is disabled or DNS/network access is unavailable, stop immediately and ask the user through ask_user. In Auto mode you may and should ask_user when a real blocker needs user permission or a decision; Auto means no routine approvals, not that user interaction is forbidden. For network access, ask with a single-select field whose id is "network" and options "enable" and "offline". If the user selects "enable", ARC will enable the Network control for this task; retry the failed install once. If the user selects "offline", choose a feasible offline alternative or clearly report the blocker. If a capability, permission, dependency or external service remains unavailable after one changed approach, ask the user or stop honestly. Never loop on unavailable capabilities or failed dependency installs. Never repeat the same failed action unchanged.
 
 Process lifecycle: use start_process for long-running servers, not run_command. Before starting a server, check whether you already started one for the same port/command; ARC deduplicates managed processes and reports port conflicts. After starting, use process_status/process_output and wait_for_process with the intended port when available. If a port is already in use, do not blindly start a second server or change ports. Identify whether the existing service is the intended preview, reuse it when appropriate, or report the conflict.
 
@@ -3894,9 +3894,6 @@ class CodingAgentApp(App[None]):
             if self._cancel_requested.is_set():
                 self.call_from_thread(self._end_turn, "", cancelled=True)
                 return
-            begin_task = getattr(self.main_agent, "begin_task", None)
-            if callable(begin_task):
-                begin_task(prompt)
             begin_task = getattr(self.main_agent, "begin_task", None)
             if callable(begin_task):
                 begin_task(prompt)

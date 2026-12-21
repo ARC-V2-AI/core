@@ -1353,12 +1353,16 @@ class CodingAgentApp(App[None]):
             )
             return self._browser_preflight_cache
         try:
+            system_browser = (
+                shutil.which("chromium") or shutil.which("chromium-browser")
+                or shutil.which("google-chrome") or shutil.which("google-chrome-stable")
+            )
             with sync_playwright() as playwright:
-                executable = Path(playwright.chromium.executable_path)
-            if not executable.is_file():
+                managed_browser = Path(playwright.chromium.executable_path)
+            if not system_browser and not managed_browser.is_file():
                 self._browser_preflight_cache = (
                     False,
-                    "Playwright is installed, but its Chromium browser is missing on the host. Install Chromium outside the sandbox.",
+                    "Playwright is installed, but no host Chromium browser is available. Install Chromium outside the sandbox.",
                 )
             else:
                 self._browser_preflight_cache = (True, None)
@@ -1655,7 +1659,14 @@ class CodingAgentApp(App[None]):
             browser = None
             try:
                 with sync_playwright() as playwright:
-                    browser = playwright.chromium.launch(headless=True)
+                    browser_executable = (
+                        shutil.which("chromium") or shutil.which("chromium-browser")
+                        or shutil.which("google-chrome") or shutil.which("google-chrome-stable")
+                    )
+                    launch_options = {"headless": True}
+                    if browser_executable:
+                        launch_options["executable_path"] = browser_executable
+                    browser = playwright.chromium.launch(**launch_options)
                     page = browser.new_page(
                         viewport={"width": 1440, "height": 900},
                         device_scale_factor=1,

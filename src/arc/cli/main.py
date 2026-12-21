@@ -169,10 +169,11 @@ def update(
         active = None
     if isinstance(active, dict) and active.get("ok"):
         console.print(
-            "[yellow]ARC Core is running. Updating packages does not reload code "
-            "already imported by its service processes. For a clean update, run "
-            "`arc stop`, then `arc update`, then start ARC again with `arc` or `arc code`.[/yellow]"
+            "[yellow]ARC Core is running. Stop it before updating so service processes "
+            "cannot keep using code that was already imported. Run `arc stop`, then "
+            "`arc update`, then start ARC again with `arc` or `arc code`.[/yellow]"
         )
+        raise SystemExit(1)
 
     console.print()
     console.print("[bold cyan]ARC-V2[/bold cyan] [dim]· FORGE[/dim]")
@@ -466,8 +467,8 @@ def _format_duration(seconds: float | int | None) -> str:
 
 @app.command
 def stop(
-    *,
     service: str | None = None,
+    *,
     timeout: float = 30.0,
 ) -> None:
     """Stop one ARC service, or stop Pulse and all managed services."""

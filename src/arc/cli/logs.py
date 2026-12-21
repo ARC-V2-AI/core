@@ -14,7 +14,7 @@ from arc.foundation.constants import ARC_DIR, LOG_FILE
 _HEADER = re.compile(
     r"^\[(?P<timestamp>\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})\]\s+"
     r"(?P<level>DEBUG|INFO|WARNING|ERROR|CRITICAL)\s+"
-    r"(?P<logger>.*?)\s{2,}(?P<message>.*)$"
+    r"(?P<logger>.*?)\s+(?P<message>.*)$"
 )
 _LEVELS = {"DEBUG": 10, "INFO": 20, "WARNING": 30, "ERROR": 40, "CRITICAL": 50}
 _STYLES = {

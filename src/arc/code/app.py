@@ -646,6 +646,30 @@ class CodingAgentApp(App[None]):
         activity_table.zebra_stripes = True
         self.client = InferenceClient(self.url, timeout=180)
         self._current_settings = self._settings()
+        initial_mode = str(self.query_one("#execution-mode", Select).value or "build")
+        self._plan_mode = initial_mode == "plan"
+        self._work_only = initial_mode == "work"
+        approval = self.query_one("#approval-mode", Select)
+        if self._work_only:
+            approval.value = "none"
+            approval.disabled = True
+        elif initial_mode == "build":
+            approval.value = "manual"
+            approval.disabled = False
+        else:
+            approval.disabled = True
+        shell_switch = self.query_one("#allow-shell", Switch)
+        shell_switch.disabled = self._plan_mode
+        if self._plan_mode and shell_switch.value:
+            shell_switch.value = False
+        mode_descriptions = {
+            "build": "Ask mode · prompts before writes and unsandboxed commands.",
+            "plan": "Plan mode · read-only exploration and proposal.",
+            "work": "Auto mode · workspace edits and sandboxed commands run without routine approval.",
+        }
+        self.query_one("#execution-mode-description", Static).update(
+            mode_descriptions.get(initial_mode, mode_descriptions["build"])
+        )
         self.main_agent = self._create_main_agent(self._current_settings)
         previous_session = False
         try:

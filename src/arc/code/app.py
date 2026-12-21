@@ -928,7 +928,7 @@ class CodingAgentApp(App[None]):
     #tool-strategy { width: 20; min-width: 17; }
     #shell-label, #network-label { width: auto; min-width: 5; color: #9badc3; content-align: center middle; margin-left: 1; }
     #network-label { min-width: 7; }
-    #allow-shell, #share-network { width: 6; min-width: 6; height: 3; min-height: 3; }
+    #allow-shell, #share-network { width: auto; min-width: 7; height: auto; min-height: 3; }
     #chat-scroll { height: 1fr; overflow-y: auto; }
     #conversation { height: 1fr; min-height: 8; border: none; padding: 0 1; scrollbar-gutter: stable; }
     #tool-calls-panel { height: auto; min-height: 0; border: none; padding: 0 1; margin: 0; background: transparent; }
@@ -971,13 +971,15 @@ class CodingAgentApp(App[None]):
         #execution-mode { width: 17; min-width: 15; }
         #tool-strategy { width: 15; min-width: 13; }
         #shell-label, #network-label { display: none; }
-        #allow-shell, #share-network { width: 5; min-width: 5; }
+        #allow-shell, #share-network { min-width: 6; }
     }
     Screen.-normal {
         #project-label { display: none; }
         #settings-button { width: 10; min-width: 10; }
         #execution-mode { width: 15; min-width: 13; }
         #tool-strategy { width: 13; min-width: 11; }
+        #shell-label, #network-label { display: none; }
+        #allow-shell, #share-network { min-width: 6; }
     }
 
     #stream-kind, #live-output, #reasoning-panel, #activity-panel, #side-pane { display: none; }

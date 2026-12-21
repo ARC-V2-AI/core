@@ -1148,6 +1148,7 @@ class CodingAgentApp(App[None]):
                 with Horizontal(id="stream-header"):
                     yield Static("·", id="stream-marker")
                     yield Static("Ready.", id="stream-status")
+                    yield Static("CTX —", id="context-indicator")
                     yield Button("Context", id="context-details-toggle")
                     yield Button("Summarize", id="compact-now")
                     yield Static("OUTPUT", id="stream-kind")

@@ -2086,7 +2086,7 @@ class CodingAgentApp(App[None]):
         return tools + [
             write_file, edit_file, run_command, start_process, process_status,
             process_output, stop_process, browser_inspect,
-            ask_user, request_capability,
+            ask_user, request_capability, project_memory,
         ]
 
     def _delegate_tool(self):

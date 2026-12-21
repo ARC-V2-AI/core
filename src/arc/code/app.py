@@ -449,7 +449,6 @@ class CodingAgentApp(App[None]):
         self._sandbox_network: bool | None = None
         self._voice_recording: subprocess.Popen | None = None
         self._voice_recording_path: Path | None = None
-        self._attachment_busy = False
         self._attachment_lock = threading.Lock()
         self._attachment_workers = 0
         self._cancel_requested = threading.Event()
@@ -1892,6 +1891,9 @@ class CodingAgentApp(App[None]):
             current["name"] = name
             current["agent"] = agent_name
 
+        self.query_one("#tool-calls-toggle", Collapsible).title = (
+            f"Activity · {len(self._tool_call_order)} tool calls"
+        )
         duration = duration_ms
         if duration is None and state == "RUNNING":
             duration = (time.monotonic() - started) * 1000
@@ -1919,6 +1921,7 @@ class CodingAgentApp(App[None]):
         # Keep the original placeholder mounted. Textual removes children
         # asynchronously, so removing and immediately remounting another
         # widget with the same ID can raise DuplicateIds.
+        self.query_one("#tool-calls-toggle", Collapsible).title = "Activity · tool calls"
         for child in list(feed.children):
             if child is not empty_state:
                 child.remove()

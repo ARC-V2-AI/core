@@ -394,7 +394,7 @@ class CodingAgentApp(App[None]):
         Binding("ctrl+q", "quit", "Quit", show=True, priority=True),
     ]
     CSS = """
-    Screen { background: #0b1020; color: #dce5f2; }
+    Screen { layers: default overlay; background: #0b1020; color: #dce5f2; }
     Header, Footer { background: #101827; }
     #main-pane { height: 1fr; padding: 0 1 1 1; border: round #26364a; background: #0d1425; }
     #topbar { height: 3; min-height: 3; align-vertical: middle; }
@@ -403,7 +403,8 @@ class CodingAgentApp(App[None]):
     #settings-button { width: 12; margin-right: 1; }
     #stop { display: none; min-width: 12; }
     #side-pane { display: none; }
-    #settings-drawer { display: none; position: absolute; top: 3; right: 1; width: 64; height: auto; max-height: 82%; overflow-y: auto; border: round #334155; padding: 1 2; background: #101827; layer: overlay; }
+    #settings-overlay-host { display: none; position: absolute; offset: 0 0; width: 100%; height: 100%; layer: overlay; align: right top; }
+    #settings-drawer { width: 64; height: auto; max-height: 82%; overflow-y: auto; border: round #334155; padding: 1 2; background: #101827; }
     #settings-title { text-style: bold; color: #e2e8f0; margin-bottom: 1; }
     #settings-model-heading, #settings-reasoning-heading, #settings-voice-heading { color: #7dd3fc; text-style: bold; margin-top: 1; }
     #settings-drawer Static { height: auto; color: #9badc3; }
@@ -583,63 +584,64 @@ class CodingAgentApp(App[None]):
                 yield Static("Usage: —", id="subagent-token", markup=False)
                 with Collapsible(title="Runtime context handoff", id="subagent-context-panel", collapsed=True):
                     yield Static("No context handoff has occurred.", id="subagent-context-details", markup=False)
-        with Vertical(id="settings-drawer"):
-            yield Static("ADVANCED SETTINGS", id="settings-title")
-            yield Static("TASK MODE", id="settings-task-heading")
-            yield Static("TASK", id="prompt-mode-label")
-            yield Static("Auto mode", id="execution-mode-description")
-            yield Static("ON", id="shell-state")
-            yield Static("OFF", id="network-state")
-            yield Static("Approval policy", id="approval-label")
-            yield Select(
-                [("Manual approval", "manual"), ("Subagent review", "review"), ("Automatic · guarded", "none")],
-                value="none", id="approval-mode", allow_blank=False,
-            )
-            yield Static(
-                "Auto mode keeps workspace and secret guards enabled. Ask mode requests approval for protected actions.",
-                id="approval-description",
-            )
-            yield Static("MODEL & CONTEXT", id="settings-model-heading")
-            yield Static("Maximum output tokens", id="max-output-label")
-            yield Input(value="2048", id="max-output")
-            yield Static("Context window", id="context-limit-label")
-            yield Input(value=str(self._requested_context_limit), id="context-limit")
-            yield Static("Subagent context window", id="subagent-context-label")
-            yield Input(
-                value=str(min(DEFAULT_SUBAGENT_CONTEXT, self._requested_context_limit)),
-                id="subagent-context-limit",
-            )
-            yield Static("Maximum tool-call tokens", id="max-tool-call-label")
-            yield Input(value="8192", id="max-tool-call")
-            yield Static("Temperature", id="temperature-label")
-            yield Input(value="0.2", id="temperature")
-            yield Static("Context overflow policy", id="overflow-policy-label")
-            yield Select(
-                [("Truncate older context", "truncate"), ("Reject oversized context", "reject")],
-                value="truncate", id="overflow-policy", allow_blank=False,
-            )
-            yield Static("REASONING", id="settings-reasoning-heading")
-            yield Static("Reasoning effort", id="reasoning-effort-label")
-            yield Select(
-                [("Automatic", "auto"), ("None", "none"), ("Low", "low"),
-                 ("Medium", "medium"), ("High", "high")],
-                value="medium", id="reasoning-effort", allow_blank=False,
-            )
-            yield Static("Effort is a request-level hint; actual model support varies.", id="reasoning-description")
-            yield Static("Show model reasoning when available", id="show-reasoning-label")
-            yield Switch(value=False, id="show-reasoning")
-            yield Static("VOICE", id="settings-voice-heading")
-            yield Static("Recognition language", id="voice-language-label")
-            yield Select(
-                [("Automatic language", "auto"), ("German", "de"), ("English", "en")],
-                value="de", id="voice-language", allow_blank=False,
-            )
-            yield Static("Recognition quality · higher quality uses more CPU", id="voice-quality-label")
-            yield Select(
-                [("Accurate · small-streaming", "small-streaming"),
-                 ("Fast · tiny-streaming", "tiny-streaming")],
-                value="small-streaming", id="voice-architecture", allow_blank=False,
-            )
+        with Vertical(id="settings-overlay-host"):
+            with Vertical(id="settings-drawer"):
+                yield Static("ADVANCED SETTINGS", id="settings-title")
+                yield Static("TASK MODE", id="settings-task-heading")
+                yield Static("TASK", id="prompt-mode-label")
+                yield Static("Auto mode", id="execution-mode-description")
+                yield Static("ON", id="shell-state")
+                yield Static("OFF", id="network-state")
+                yield Static("Approval policy", id="approval-label")
+                yield Select(
+                    [("Manual approval", "manual"), ("Subagent review", "review"), ("Automatic · guarded", "none")],
+                    value="none", id="approval-mode", allow_blank=False,
+                )
+                yield Static(
+                    "Auto mode keeps workspace and secret guards enabled. Ask mode requests approval for protected actions.",
+                    id="approval-description",
+                )
+                yield Static("MODEL & CONTEXT", id="settings-model-heading")
+                yield Static("Maximum output tokens", id="max-output-label")
+                yield Input(value="2048", id="max-output")
+                yield Static("Context window", id="context-limit-label")
+                yield Input(value=str(self._requested_context_limit), id="context-limit")
+                yield Static("Subagent context window", id="subagent-context-label")
+                yield Input(
+                    value=str(min(DEFAULT_SUBAGENT_CONTEXT, self._requested_context_limit)),
+                    id="subagent-context-limit",
+                )
+                yield Static("Maximum tool-call tokens", id="max-tool-call-label")
+                yield Input(value="8192", id="max-tool-call")
+                yield Static("Temperature", id="temperature-label")
+                yield Input(value="0.2", id="temperature")
+                yield Static("Context overflow policy", id="overflow-policy-label")
+                yield Select(
+                    [("Truncate older context", "truncate"), ("Reject oversized context", "reject")],
+                    value="truncate", id="overflow-policy", allow_blank=False,
+                )
+                yield Static("REASONING", id="settings-reasoning-heading")
+                yield Static("Reasoning effort", id="reasoning-effort-label")
+                yield Select(
+                    [("Automatic", "auto"), ("None", "none"), ("Low", "low"),
+                     ("Medium", "medium"), ("High", "high")],
+                    value="medium", id="reasoning-effort", allow_blank=False,
+                )
+                yield Static("Effort is a request-level hint; actual model support varies.", id="reasoning-description")
+                yield Static("Show model reasoning when available", id="show-reasoning-label")
+                yield Switch(value=False, id="show-reasoning")
+                yield Static("VOICE", id="settings-voice-heading")
+                yield Static("Recognition language", id="voice-language-label")
+                yield Select(
+                    [("Automatic language", "auto"), ("German", "de"), ("English", "en")],
+                    value="de", id="voice-language", allow_blank=False,
+                )
+                yield Static("Recognition quality · higher quality uses more CPU", id="voice-quality-label")
+                yield Select(
+                    [("Accurate · small-streaming", "small-streaming"),
+                     ("Fast · tiny-streaming", "tiny-streaming")],
+                    value="small-streaming", id="voice-architecture", allow_blank=False,
+                )
         yield Footer()
 
     def on_mount(self) -> None:
@@ -3243,7 +3245,7 @@ class CodingAgentApp(App[None]):
         self._set_stream_status("Stopping agent · closing the active request", "CANCELLED")
 
     def action_toggle_settings(self) -> None:
-        pane = self.query_one("#settings-drawer", Vertical)
+        pane = self.query_one("#settings-overlay-host", Vertical)
         pane.display = not pane.display
         self.query_one("#settings-button", Button).label = "Close settings" if pane.display else "Settings"
         if pane.display:

@@ -432,3 +432,20 @@ def test_auto_sandbox_is_preflighted_and_reports_configuration() -> None:
     source = app_path.read_text(encoding="utf-8")
     assert "sandbox.status()" in source
     assert "Sandbox ready" in source or "Sandbox unavailable" in source
+
+
+
+def test_settings_drawer_uses_supported_textual_overlay_layout():
+    source = Path(__file__).parents[1] / "src" / "arc" / "code" / "app.py"
+    text = source.read_text(encoding="utf-8")
+    app_start = text.index("class CodingAgentApp")
+    css_start = text.index('CSS = """', app_start)
+    css = text[css_start:].split('"""', 2)[1]
+    assert "layers: default overlay" in css
+    assert "position: absolute" in css
+    assert "offset: 0 0" in css
+    assert "align: right top" in css
+    assert "#settings-overlay-host" in css
+    declarations = [line.strip() for line in css.splitlines()]
+    assert not any(line.startswith("top:") for line in declarations)
+    assert not any(line.startswith("right:") for line in declarations)

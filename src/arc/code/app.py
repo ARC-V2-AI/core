@@ -912,6 +912,11 @@ class CodingAgentApp(App[None]):
             "share-network": "network-state",
         }
         status_id = status_ids.get(switch_id or "")
+        if switch_id == "share-network":
+            # The network toggle remains available while a task is running.
+            # Apply the new policy to subsequent sandbox/tool invocations in
+            # this same turn; an already-running process keeps its namespace.
+            self._current_settings["share_network"] = bool(event.value)
         if switch_id == "show-reasoning":
             panel = self.query_one("#reasoning-panel", Collapsible)
             panel.display = bool(event.value)

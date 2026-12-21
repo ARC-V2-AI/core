@@ -670,10 +670,6 @@ class CodingAgentApp(App[None]):
         self._attachment_lock = threading.Lock()
         self._attachment_workers = 0
         self._attached_files: list[dict[str, Any]] = []
-        self._progress_tool_calls = 0
-        self._progress_successful_calls = 0
-        self._progress_last_update = time.monotonic()
-        self._progress_recent_steps: list[str] = []
         self._cancel_requested = threading.Event()
         self._voice_language = "de"
         self._voice_architecture = "small-streaming"
@@ -2412,7 +2408,17 @@ class CodingAgentApp(App[None]):
                 "CONTEXT",
             )
         elif event_type == "task_checkpoint_updated":
+            goal = str((event.data or {}).get("goal") or "")
+            self.call_from_thread(self._update_task_hud, goal or None, "WORKING")
             self.call_from_thread(self._set_stream_status, "Task checkpoint saved", "CONTEXT")
+        elif event_type == "tool_surface_changed":
+            names = list((event.data or {}).get("available_tools") or [])
+            visible = ", ".join(str(name) for name in names[:4])
+            self.call_from_thread(
+                self._set_stream_status,
+                f"Capabilities ready · {visible}"[:100],
+                "CAPABILITY",
+            )
         elif event_type == "context_manual_compaction_requested":
             self.call_from_thread(self._set_stream_status, "Compaction queued · waiting for a safe boundary", "CONTEXT")
         elif event_type == "context_manual_compaction_unavailable":
@@ -2768,38 +2774,12 @@ class CodingAgentApp(App[None]):
                 "duration_ms": data.get("duration_ms"),
                 "agent": agent_name,
             })
-            self.call_from_thread(
-                self._maybe_progress_update, agent_name, name, bool(data.get("success", False))
-            )
         elif event.type == "tool_call_incomplete":
             self.call_from_thread(self._set_stream_status, "Incomplete tool call · not executed · recovering", "WARNING")
         elif event.type == "tool_call_recovery_started":
             self.call_from_thread(self._set_stream_status, "Repairing incomplete tool call · retrying", "RECOVERY")
         elif event.type == "agent_completed":
             self.call_from_thread(self._set_stream_status, "Verifying final result", "VERIFY")
-
-    def _maybe_progress_update(self, agent_name: str, tool_name: str, success: bool) -> None:
-        """Show sparse, deterministic progress after meaningful completed work."""
-        if agent_name != "MAIN":
-            return
-        self._progress_tool_calls += 1
-        if success:
-            self._progress_successful_calls += 1
-            self._progress_recent_steps.append(tool_name)
-            self._progress_recent_steps = self._progress_recent_steps[-5:]
-        elapsed = time.monotonic() - self._progress_last_update
-        if self._progress_successful_calls < 5 or elapsed < 60 or self._progress_tool_calls < 8:
-            return
-        steps = ", ".join(dict.fromkeys(self._progress_recent_steps[-3:]))
-        detail = f" · recent work: {steps}" if steps else ""
-        self._write_log(
-            f"Progress update · {self._progress_successful_calls} successful tool actions completed{detail}. Continuing with the next verification step.",
-            "#93c5fd",
-        )
-        self._progress_tool_calls = 0
-        self._progress_successful_calls = 0
-        self._progress_recent_steps.clear()
-        self._progress_last_update = time.monotonic()
 
     def _set_stream_status(self, message: str, kind: str = "INFO") -> None:
         self._stream_status_base = message
@@ -2850,7 +2830,8 @@ class CodingAgentApp(App[None]):
     ) -> None:
         assert self.client is not None
         messages = agent.messages + [{"role": "user", "content": prompt}]
-        definitions = [spec.definition() for spec in agent.tools.values()]
+        registry = getattr(agent, "available_tools", agent.tools)
+        definitions = [spec.definition() for spec in registry.values()]
         context = self.client.chat.context(
             messages,
             tools=definitions,
@@ -2925,11 +2906,8 @@ class CodingAgentApp(App[None]):
         log.write(Text(text, style=color))
 
     def _begin_turn(self, prompt: str) -> None:
-        self._progress_tool_calls = 0
-        self._progress_successful_calls = 0
-        self._progress_recent_steps.clear()
-        self._progress_last_update = time.monotonic()
         self._current_output = ""
+        self._update_task_hud(prompt, "STARTING")
         self._current_reasoning = ""
         self.query_one("#reasoning-output", Static).update("No reasoning emitted for this turn.")
         self.query_one("#reasoning-panel", Collapsible).collapsed = True
@@ -2984,6 +2962,7 @@ class CodingAgentApp(App[None]):
             "Task interrupted" if cancelled else ("Task failed · inspect the conversation" if error else "Task completed"),
             "CANCELLED" if cancelled else ("ERROR" if error else "DONE"),
         )
+        self._update_task_hud(stage="STOPPED" if cancelled else ("BLOCKED" if error else "DONE"))
         self.query_one("#stop", Button).display = False
         self.query_one("#stop", Button).disabled = False
         self.query_one("#send", Button).display = True

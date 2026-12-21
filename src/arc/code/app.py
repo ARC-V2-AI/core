@@ -759,7 +759,7 @@ class AttachmentScreen(ModalScreen[str | None]):
         with Vertical(id="attachment-box"):
             yield Static("Add an attachment", id="attachment-title")
             yield Static(
-                "Drop a file from your desktop into this path field, paste a path, or use Browse.",
+                "Paste a local path or file:// URI, or use Browse. Desktop drag-and-drop depends on terminal paste support.",
                 id="attachment-help",
                 markup=False,
             )
@@ -883,7 +883,7 @@ class CodingAgentApp(App[None]):
     #tool-call-feed { height: auto; max-height: 18; overflow-y: auto; }
     .tool-call-card { height: auto; max-height: 14; margin-bottom: 1; border: round #31445d; }
     .tool-call-detail { height: auto; max-height: 10; overflow-y: auto; padding: 0 1; color: #aebccd; }
-    #stream-panel { height: 3; min-height: 3; max-height: 3; border: none; padding: 0 1; background: transparent; }
+    #stream-panel { height: 2; min-height: 2; max-height: 2; border: none; padding: 0 1; background: transparent; }
     #task-hud { height: 1; min-height: 1; padding: 0 1; background: transparent; }
     #task-hud-goal { width: 1fr; height: 1; color: #9fb3cc; }
     #task-hud-stage { width: 24; height: 1; color: #7dd3fc; text-style: bold; content-align: right middle; }
@@ -894,17 +894,29 @@ class CodingAgentApp(App[None]):
     #context-indicator { width: auto; min-width: 10; color: #93c5fd; text-style: bold; content-align: right middle; }
     #context-indicator.context-warning { color: #fbbf24; }
     #context-indicator.context-critical { color: #f87171; }
-    #context-details-toggle { width: 10; min-width: 10; height: 3; margin-left: 1; }
-    #compact-now { width: 13; min-width: 13; height: 3; margin-left: 1; }
-    #context-details-panel { height: auto; max-height: 5; border: none; padding: 0 1; background: transparent; }
+    #context-details-toggle, #context-details-panel { display: none; }
+    #compact-now { width: 11; min-width: 11; height: 1; min-height: 1; margin-left: 1; }
+    #topbar Select { height: 1; min-height: 1; border: none; }
+    #topbar Button, #attachment-row Button, #buttons Button {
+        height: 1; min-height: 1; border: none; padding: 0 1;
+        background: #18263a; color: #dce5f2;
+    }
+    #topbar Button:focus, #attachment-row Button:focus, #buttons Button:focus {
+        border: none; text-style: bold; background: #263d58;
+    }
+    #execution-mode { width: 18; }
+    #tool-strategy { width: 18; }
+    #shell-label, #network-label { margin-left: 1; }
+    #allow-shell, #share-network { width: 5; height: 1; }
     #context-details-value { height: auto; max-height: 5; color: #94a3b8; padding: 0 1; }
 
     #stream-kind, #live-output, #reasoning-panel, #activity-panel, #side-pane { display: none; }
     #composer { height: auto; min-height: 9; max-height: 14; margin-top: 1; }
-    #attachment-row { height: 3; min-height: 3; }
-    #attachment-preview { height: auto; min-height: 1; max-height: 4; padding: 0 1; color: #9fb3cc; }
-    #attach-file { width: 14; height: 3; margin-right: 1; }
-    #record-voice { width: 16; height: 3; margin-left: 1; }
+    #attachment-row { height: 1; min-height: 1; }
+    #attachment-preview { height: auto; min-height: 1; max-height: 6; padding: 0 1; color: #9fb3cc; }
+    #attach-file { width: 10; }
+    #attachment-details { width: 11; }
+    #record-voice { width: 14; margin-left: 1; }
     #prompt { height: 5; min-height: 3; border: round #475569; }
     #buttons { height: 3; margin-top: 1; align-vertical: middle; }
     #buttons Button { height: 3; min-width: 12; margin-right: 1; }
@@ -1046,7 +1058,8 @@ class CodingAgentApp(App[None]):
                         yield RichLog(id="activity-detail", wrap=True, markup=False, highlight=False)
             with Vertical(id="composer"):
                 with Horizontal(id="attachment-row"):
-                    yield Button("Attach file", id="attach-file")
+                    yield Button("Attach", id="attach-file")
+                    yield Button("Files", id="attachment-details", disabled=True)
                     yield Button("Record voice", id="record-voice")
                 yield Static("No files attached", id="attachment-preview", classes="muted")
                 yield TextArea("", id="prompt", show_line_numbers=False, soft_wrap=True)
@@ -1681,6 +1694,7 @@ class CodingAgentApp(App[None]):
             self.main_agent.set_available_tools(base)
         finally:
             self._active_capabilities.clear()
+            self._managed_processes.clear()
 
     def _capability_unavailable_reason(
         self, capability: str, settings: dict[str, Any] | None = None
@@ -2944,6 +2958,14 @@ class CodingAgentApp(App[None]):
             "edit_file": "Editing file",
             "browser_screenshot": "Capturing browser preview",
             "run_command": "Running shell command",
+            "start_process": "Starting development server",
+            "process_status": "Checking process status",
+            "process_output": "Reading process logs",
+            "wait_for_process": "Waiting for server readiness",
+            "stop_process": "Stopping process",
+            "browser_inspect": "Inspecting page in browser",
+            "request_capability": "Loading capability",
+            "show_plan_ui": "Preparing plan visualization",
             "git_status": "Checking Git status",
             "git_diff": "Inspecting Git diff",
             "delegate_to_subagent": "Delegating to subagent",
@@ -3344,7 +3366,7 @@ class CodingAgentApp(App[None]):
     def _set_stream_status(self, message: str, kind: str = "INFO") -> None:
         self._stream_status_base = message
         self._stream_active = kind in {
-            "THINKING", "TOOL", "CONTEXT", "REVIEW", "APPROVAL",
+            "THINKING", "TOOL", "CONTEXT", "CAPABILITY", "REVIEW", "APPROVAL",
             "AUTO", "RESPONSE", "SUBAGENT",
         }
         status_text = message
@@ -3489,18 +3511,26 @@ class CodingAgentApp(App[None]):
             "#temperature",
             "#overflow-policy",
             "#execution-mode",
+            "#tool-strategy",
             "#approval-mode",
             "#reasoning-effort",
             "#max-tool-call",
             "#allow-shell",
+            "#share-network",
         ):
             self.query_one(selector).disabled = True
 
     def _append_live(self, accumulated: str) -> None:
         self._current_output = accumulated
         self.query_one("#live-output", Static).update(accumulated or "Generating response…")
-        if accumulated:
-            self._set_stream_status("Writing response", "RESPONSE")
+        if not accumulated or self._active_tool_call_id:
+            return
+        current_kind = self.query_one("#stream-kind", Static).renderable
+        current = str(current_kind)
+        # Text deltas are not tool progress. Never overwrite a real operation
+        # label (e.g. "Writing file") while a tool is running.
+        if current in {"THINKING", "RESPONSE"}:
+            self._set_stream_status("Generating response", "RESPONSE")
 
     def _end_turn(self, result: str, error: str | None = None, *, cancelled: bool = False) -> None:
         from rich.markdown import Markdown
@@ -3535,10 +3565,12 @@ class CodingAgentApp(App[None]):
             "#temperature",
             "#overflow-policy",
             "#execution-mode",
+            "#tool-strategy",
             "#approval-mode",
             "#reasoning-effort",
             "#max-tool-call",
             "#allow-shell",
+            "#share-network",
         ):
             self.query_one(selector).disabled = False
         current_mode = str(self.query_one("#execution-mode", Select).value or "build")
@@ -3726,7 +3758,23 @@ class CodingAgentApp(App[None]):
             if self._cancel_requested.is_set():
                 self.call_from_thread(self._end_turn, "", cancelled=True)
                 return
-            self._inspect_context("MAIN", self.main_agent, prompt, settings)
+            self.call_from_thread(self._set_stream_status, "Preparing task capabilities", "CAPABILITY")
+            preloaded, unavailable = self._preflight_capabilities(prompt, settings)
+            capability_map = self._capability_map_prompt(settings, preloaded, unavailable)
+            task_prompt = capability_map + "\n\nUSER TASK:\n" + prompt
+            if preloaded:
+                self.call_from_thread(
+                    self._set_stream_status,
+                    "Capabilities ready · " + ", ".join(preloaded[:4]),
+                    "CAPABILITY",
+                )
+            elif unavailable:
+                self.call_from_thread(
+                    self._set_stream_status,
+                    "Some capabilities are unavailable · see task capability map",
+                    "WARNING",
+                )
+            self._inspect_context("MAIN", self.main_agent, task_prompt, settings)
             if self._cancel_requested.is_set():
                 self.call_from_thread(self._end_turn, "", cancelled=True)
                 return
@@ -3739,13 +3787,17 @@ class CodingAgentApp(App[None]):
                     "changes, write_file for new files, then validate and test. Shell runs inside the SDK "
                     "Bubblewrap sandbox; network is " +
                     ("shared with host" if settings.get("share_network") else "disabled") +
-                    ". Do not ask for routine approvals or delegate reviews of simple operations. "
-                    "Return a concise verified summary.\n\n" + prompt
+                    ". Work autonomously; do not ask questions unless blocked by a real user decision. "
+                    "Return a concise verified summary.\n\n" + task_prompt
                 )
             elif self._plan_mode:
-                effective_prompt = "[ARC CODE MODE: PLAN — read-only plan; no edits or shell.]\n\n" + prompt
+                effective_prompt = (
+                    "[ARC CODE MODE: PLAN — read-only plan; no edits or shell. Use show_plan_ui for a "
+                    "useful structured table, chart, checklist or architecture diagram when it materially "
+                    "clarifies the proposal.]\n\n" + task_prompt
+                )
             else:
-                effective_prompt = prompt
+                effective_prompt = task_prompt
             request_options = {
                 "max_output_tokens": settings["max_output_tokens"],
                 "max_tool_call_tokens": settings["max_tool_call_tokens"],
@@ -3845,9 +3897,6 @@ class CodingAgentApp(App[None]):
                 + "\n[END ATTACHMENT]\n"
             )
             with self._attachment_lock:
-                self._pending_attachment_context = (
-                    self._pending_attachment_context + block
-                )[-24_000:]
                 existing = next(
                     (item for item in self._attached_files if item.get("path") == str(target)),
                     None,
@@ -3859,10 +3908,23 @@ class CodingAgentApp(App[None]):
                         "name": target.name,
                         "kind": kind,
                         "mime": mime,
+                        "size_bytes": target.stat().st_size,
                         "state": "Ready · waiting to send",
                         "characters": len(extracted),
                         "preview": " ".join(extracted.split())[:600],
+                        "context_block": block,
                     })
+                else:
+                    existing.update({
+                        "state": "Ready · waiting to send",
+                        "preview": " ".join(extracted.split())[:600],
+                        "context_block": block,
+                    })
+                self._pending_attachment_context = "".join(
+                    str(item.get("context_block") or "")
+                    for item in self._attached_files
+                    if str(item.get("state", "")).startswith("Ready")
+                )[-24_000:]
             self.call_from_thread(self._refresh_attachment_preview)
             self.call_from_thread(
                 self._write_log, f"Attached {target.name} · {kind} · ready for prompt", "#93c5fd"
@@ -4517,30 +4579,40 @@ class CodingAgentApp(App[None]):
             return
         self._attach_file_worker(path)
 
+    def _on_attachment_management_action(self, action: str | None) -> None:
+        if not action or not action.startswith("remove:"):
+            return
+        try:
+            index = int(action.split(":", 1)[1])
+            target = self._attachment_management_paths[index]
+        except (ValueError, IndexError, AttributeError):
+            return
+        self._attached_files = [
+            item for item in self._attached_files if item.get("path") != target
+        ]
+        self._pending_attachment_context = "".join(
+            str(item.get("context_block") or "")
+            for item in self._attached_files
+            if str(item.get("state", "")).startswith("Ready")
+        )[-24_000:]
+        self._refresh_attachment_preview()
+        self._write_log(f"Removed attachment · {Path(target).name}", "#94a3b8")
+
+    def _open_attachment_list(self) -> None:
+        if not self._attached_files:
+            return
+        snapshot = [dict(item) for item in self._attached_files]
+        self._attachment_management_paths = [str(item.get("path") or "") for item in snapshot]
+        self.push_screen(
+            AttachmentListScreen(snapshot),
+            callback=self._on_attachment_management_action,
+        )
+
     def on_paste(self, event: Paste) -> None:
         """Treat pasted file URIs/paths as attachments; leave normal text paste alone."""
         if self._busy:
             return
-        paths: list[str] = []
-        for raw_line in str(event.text or "").splitlines():
-            line = raw_line.strip().strip('"')
-            if not line or line.startswith("#"):
-                continue
-            parsed = urlparse(line)
-            if parsed.scheme == "file":
-                if parsed.netloc not in {"", "localhost"}:
-                    continue
-                candidate = unquote(parsed.path)
-            else:
-                candidate = line
-            try:
-                target = Path(candidate).expanduser()
-                if target.is_file():
-                    resolved = str(target.resolve())
-                    if resolved not in paths:
-                        paths.append(resolved)
-            except (OSError, ValueError):
-                continue
+        paths = _extract_file_paths_from_paste(str(event.text or ""))
         if not paths:
             return
         event.stop()
@@ -4550,17 +4622,30 @@ class CodingAgentApp(App[None]):
     def _refresh_attachment_preview(self) -> None:
         widget = self.query_one("#attachment-preview", Static)
         if not self._attached_files:
-            widget.update("No files attached")
+            widget.update("No files attached · paste a path/URI or use Attach")
+            try:
+                self.query_one("#attachment-details", Button).disabled = True
+                self.query_one("#attachment-details", Button).label = "Files"
+            except Exception:
+                pass
             return
-        lines = [f"FILES · {len(self._attached_files)}"]
+        lines = [f"ATTACHED · {len(self._attached_files)} files"]
         for item in self._attached_files[-4:]:
-            lines.append(f"{item['name']} · {item['kind']} · {item['state']}")
+            size = int(item.get("size_bytes", 0) or 0)
+            size_label = f"{size / 1024:.1f} KB" if size else "size unknown"
+            lines.append(f"{item['name']} · {item['kind']} · {size_label} · {item['state']}")
             preview = str(item.get("preview") or "").replace("\n", " ").strip()
             if preview:
-                lines.append(f"  Preview: {preview[:120]}")
+                lines.append(f"  {preview[:220]}")
         if len(self._attached_files) > 4:
-            lines.append(f"+ {len(self._attached_files) - 4} earlier files")
+            lines.append(f"+ {len(self._attached_files) - 4} earlier files · open Files to manage")
         widget.update("\n".join(lines))
+        try:
+            button = self.query_one("#attachment-details", Button)
+            button.disabled = False
+            button.label = f"Files ({len(self._attached_files)})"
+        except Exception:
+            pass
 
     def _mark_attachments_sent(self) -> None:
         for item in self._attached_files:
@@ -4582,6 +4667,8 @@ class CodingAgentApp(App[None]):
     def on_button_pressed(self, event: Button.Pressed) -> None:
         if event.button.id == "attach-file":
             self.push_screen(AttachmentScreen(), callback=self._on_attachment_selected)
+        elif event.button.id == "attachment-details":
+            self._open_attachment_list()
         elif event.button.id == "settings-button":
             self.action_toggle_settings()
         elif event.button.id == "settings-close":

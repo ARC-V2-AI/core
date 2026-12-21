@@ -250,7 +250,7 @@ async def _show_logs_from_socket(
     }
     connected = False
     try:
-        writer.write((json.dumps(request) + "\\n").encode("utf-8"))
+        writer.write((json.dumps(request) + "\n").encode("utf-8"))
         await writer.drain()
         while True:
             data = await reader.readline()

@@ -458,6 +458,7 @@ def test_settings_drawer_uses_supported_textual_overlay_layout():
 
 
 def test_context_indicator_is_visible_and_updates_from_governor_events():
+    source = (Path(__file__).parents[1] / "src" / "arc" / "code" / "app.py").read_text(encoding="utf-8")
     assert 'id="context-indicator"' in source
     assert '"context_usage_updated"' in source
     assert 'def _update_context_indicator(self, data: dict[str, Any])' in source
@@ -466,6 +467,7 @@ def test_context_indicator_is_visible_and_updates_from_governor_events():
 
 
 def test_new_session_clears_visible_context_and_usage_state():
+    source = (Path(__file__).parents[1] / "src" / "arc" / "code" / "app.py").read_text(encoding="utf-8")
     start = source.index("    def _start_new_session")
     end = source.index("    def _handle_command", start)
     block = source[start:end]

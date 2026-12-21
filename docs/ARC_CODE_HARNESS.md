@@ -48,6 +48,10 @@ checks host Playwright and a Chromium executable before exposing the capability.
 When available, system Chromium is preferred; otherwise Playwright's managed Chromium
 is used. The sandbox is not asked to install Playwright or a browser.
 
+Host browser inspection is not activated while the Network toggle is off, because the
+host-side browser cannot reach a dev server inside the isolated sandbox network. Enable
+the toggle before starting a sandbox-local preview.
+
 The optional Core dependency extra is:
 
 ```bash

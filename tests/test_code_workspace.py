@@ -454,3 +454,23 @@ def test_settings_drawer_uses_supported_textual_overlay_layout():
     declarations = [line.strip() for line in css.splitlines()]
     assert not any(line.startswith("top:") for line in declarations)
     assert not any(line.startswith("right:") for line in declarations)
+
+
+
+def test_context_indicator_is_visible_and_updates_from_governor_events():
+    assert 'id="context-indicator"' in source
+    assert '"context_usage_updated"' in source
+    assert 'def _update_context_indicator(self, data: dict[str, Any])' in source
+    assert "compaction_approaching" in source
+    assert 'indicator.add_class("context-critical")' in source
+
+
+def test_new_session_clears_visible_context_and_usage_state():
+    start = source.index("    def _start_new_session")
+    end = source.index("    def _handle_command", start)
+    block = source[start:end]
+    assert "self.main_agent.reset()" in block
+    assert "self._usage_totals = " in block
+    assert "self._last_context.clear()" in block
+    assert 'self.query_one("#context-indicator", Static).update("CTX —")' in block
+    assert "current_context.release()" not in block

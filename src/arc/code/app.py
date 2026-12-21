@@ -428,6 +428,9 @@ class CodingAgentApp(App[None]):
     #stream-header { height: 1; }
     #stream-marker { width: 2; color: #64748b; }
     #stream-status { width: 1fr; color: #9fb3cc; }
+    #context-indicator { width: auto; min-width: 20; color: #93c5fd; text-style: bold; content-align: right middle; }
+    #context-indicator.context-warning { color: #fbbf24; }
+    #context-indicator.context-critical { color: #f87171; }
     #stream-kind, #live-output, #reasoning-panel, #activity-panel, #side-pane { display: none; }
     #composer { height: auto; min-height: 9; max-height: 14; margin-top: 1; }
     #attachment-row { height: 3; min-height: 3; }
@@ -541,6 +544,7 @@ class CodingAgentApp(App[None]):
                 with Horizontal(id="stream-header"):
                     yield Static("·", id="stream-marker")
                     yield Static("Ready.", id="stream-status")
+                    yield Static("CTX —", id="context-indicator")
                     yield Static("OUTPUT", id="stream-kind")
                 yield Static("", id="live-output", markup=False)
             # Technical panels remain mounted for diagnostics and compatibility,
@@ -718,6 +722,11 @@ class CodingAgentApp(App[None]):
             return
         if choice != "resume":
             self.main_agent.reset()
+            self._usage_totals = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
+            self._last_context.clear()
+            self.query_one("#context-indicator", Static).update("CTX —")
+            self.query_one("#token-status", Static).update("No request inspected yet.")
+            self.query_one("#usage-status", Static).update("Usage: waiting for server token metadata")
             self.session_id = "arc-code-" + uuid.uuid4().hex[:20]
             self.main_agent.session_id = self.session_id
             self.main_agent.save(title=f"ARC Code · {self.workspace.name}")
@@ -1896,6 +1905,18 @@ class CodingAgentApp(App[None]):
             self.call_from_thread(self._set_stream_status, "Thinking", "THINKING")
         elif event_type == "runtime_request_submitted":
             self.call_from_thread(self._set_stream_status, "Waiting for model", "THINKING")
+        elif event_type == "context_usage_updated":
+            self.call_from_thread(self._update_context_indicator, dict(event.data or {}))
+        elif event_type == "context_budget_adjusted":
+            configured = event.data.get("configured_tokens")
+            effective = event.data.get("effective_tokens")
+            self.call_from_thread(
+                self._set_stream_status,
+                f"Adjusting output reserve · {configured} → {effective} tokens",
+                "CONTEXT",
+            )
+        elif event_type == "task_checkpoint_updated":
+            self.call_from_thread(self._set_stream_status, "Task checkpoint saved", "CONTEXT")
         elif event_type == "context_compaction_started":
             self.call_from_thread(self._set_stream_status, "Preparing context", "CONTEXT")
         elif event_type == "context_compaction_completed":
@@ -2482,8 +2503,32 @@ class CodingAgentApp(App[None]):
             "#86efac" if success else "#fca5a5",
         )
 
+    def _update_context_indicator(self, data: dict[str, Any]) -> None:
+        prompt = data.get("prompt_tokens")
+        window = data.get("context_window")
+        remaining = data.get("remaining_tokens")
+        try:
+            percentage = int(round(100 * int(prompt) / int(window))) if window else 0
+        except (TypeError, ValueError, ZeroDivisionError):
+            percentage = 0
+
+        if prompt is None or window is None:
+            label = "CTX —"
+        else:
+            label = f"CTX {percentage}% · {self._fmt_int(remaining)} free"
+
+        indicator = self.query_one("#context-indicator", Static)
+        indicator.update(label)
+        indicator.remove_class("context-warning", "context-critical")
+        if data.get("fits") is False or percentage >= 85:
+            indicator.add_class("context-critical")
+        elif percentage >= 65 or data.get("compaction_approaching"):
+            indicator.add_class("context-warning")
+
     def _update_context(self, agent_name: str, data: dict[str, Any]) -> None:
         self._last_context[agent_name] = data
+        if agent_name == "MAIN":
+            self._update_context_indicator(data)
         prompt = data.get("prompt_tokens")
         window = data.get("context_window") or data.get("configured_context_limit")
         remaining = data.get("remaining_tokens")
@@ -3098,12 +3143,6 @@ class CodingAgentApp(App[None]):
             self.main_agent.save(title=f"ARC Code · {self.workspace.name}")
         except Exception:
             pass
-        try:
-            current_context = getattr(self.main_agent, "runtime_context", None)
-            if current_context is not None and not current_context.released:
-                current_context.release()
-        except Exception:
-            pass
         self.main_agent.reset()
         self.session_id = "arc-code-" + uuid.uuid4().hex[:20]
         self.main_agent.session_id = self.session_id
@@ -3126,6 +3165,11 @@ class CodingAgentApp(App[None]):
         self.query_one("#activity-events", DataTable).clear(columns=False)
         self._show_activity_detail({"event": "New session", "state": "INFO"})
         self._pending_attachment_context = ""
+        self._usage_totals = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
+        self._last_context.clear()
+        self.query_one("#context-indicator", Static).update("CTX —")
+        self.query_one("#token-status", Static).update("No request inspected yet.")
+        self.query_one("#usage-status", Static).update("Usage: waiting for server token metadata")
         self._write_log(f"New session · {self.session_id}", "#86efac")
         self._update_history_count()
 

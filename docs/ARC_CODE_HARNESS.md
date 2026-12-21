@@ -47,7 +47,7 @@ The optional Core dependency extra is:
 
 ```bash
 uv tool upgrade --with playwright arc-v2-core
-python -m playwright install chromium
+~/.local/share/uv/tools/arc-v2-core/bin/python -m playwright install chromium
 ```
 
 The Network toggle controls whether the browser can access sandbox-hosted local

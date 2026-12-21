@@ -444,5 +444,6 @@ def test_settings_drawer_uses_supported_textual_overlay_layout():
     assert "offset: 0 0" in css
     assert "align: right top" in css
     assert "#settings-overlay-host" in css
-    assert "top:" not in css
-    assert "right:" not in css
+    declarations = [line.strip() for line in css.splitlines()]
+    assert not any(line.startswith("top:") for line in declarations)
+    assert not any(line.startswith("right:") for line in declarations)

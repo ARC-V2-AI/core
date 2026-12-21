@@ -63,6 +63,7 @@ class ConfigLoader:
                 health=cfg.get("health", "ignore"),
                 depends_on=cfg.get("depends", []),
                 package=cfg.get("package"),
+                version=cfg.get("version"),
                 system_dependencies=[
                     SystemDependency.model_validate(item)
                     for item in (cfg.get("system_dependencies") or [])

@@ -5,6 +5,7 @@ import json
 import logging
 import os
 from collections import defaultdict
+from datetime import UTC, datetime
 
 from arc_service.types import ProcessOutcome, ServiceStatus
 
@@ -50,6 +51,9 @@ class Pulse:
         self._control_server: asyncio.AbstractServer | None = None
         self._communication_broker: CommunicationBroker | None = None
         self._previous_communication_socket = os.environ.get("ARC_COMMUNICATION_SOCKET")
+        self._started_at = datetime.now(UTC)
+        self._shutdown_event = asyncio.Event()
+        self._shutdown_complete = False
 
     async def startup(
         self,
@@ -112,7 +116,12 @@ class Pulse:
             command = request.get("command")
 
             if command == "status":
-                response = self._status_response()
+                response = await self._status_response()
+            elif command == "logs":
+                await self._stream_logs(reader, writer, request)
+                return
+            elif command == "stop_service":
+                response = await self._stop_service(str(request.get("service", "")))
             elif command == "shutdown":
                 response = {
                     "ok": True,
@@ -120,7 +129,10 @@ class Pulse:
                 }
                 writer.write((json.dumps(response) + "\n").encode())
                 await writer.drain()
-                asyncio.create_task(self.shutdown())
+                # Let the main boot coroutine leave supervise(); its finally
+                # block performs the single orderly shutdown and releases the
+                # process-wide boot lock.
+                self._shutdown_event.set()
                 return
             else:
                 response = {
@@ -150,27 +162,227 @@ class Pulse:
             writer.close()
             await writer.wait_closed()
 
-    def _status_response(self):
-        services = []
-        for service in self._service_registry.iter_startup_order():
-            process = service.process
-            services.append(
-                {
-                    "id": service.config.name,
-                    "state": service.state.value,
-                    "pid": service.pid,
-                    "running": (process is not None and process.is_alive()),
-                    "started_at": (
-                        service.started_at.isoformat()
-                        if service.started_at is not None
-                        else None
-                    ),
-                    "restart_count": service.restart_count,
-                    "last_error": service.last_error,
-                }
+    async def _stream_logs(
+        self,
+        reader: asyncio.StreamReader,
+        writer: asyncio.StreamWriter,
+        request: dict[str, object],
+    ) -> None:
+        """Stream journal-style log records over the local control socket."""
+        from arc.cli.logs import (
+            LogRecord,
+            _LEVELS,
+            _log_paths,
+            _parse_header,
+            _record_matches,
+            _tail,
+            parse_since,
+        )
+
+        service_value = request.get("service")
+        service = str(service_value) if service_value else None
+        level_value = request.get("level")
+        level = str(level_value).upper() if level_value else None
+        if level is not None and level not in _LEVELS:
+            writer.write((json.dumps({"ok": False, "error": "Invalid log level."}) + "\n").encode())
+            await writer.drain()
+            return
+        try:
+            count = max(0, min(1000, int(request.get("lines", 50))))
+            since = parse_since(str(request["since"])) if request.get("since") else None
+        except (TypeError, ValueError) as exc:
+            writer.write((json.dumps({"ok": False, "error": str(exc)}) + "\n").encode())
+            await writer.drain()
+            return
+
+        paths = _log_paths(service)
+        records = _tail(paths, count, level, since, service=service)
+        writer.write(
+            (json.dumps({"ok": True, "type": "begin", "files": len(paths)}) + "\n").encode()
+        )
+        for path, record in records:
+            writer.write(
+                (
+                    json.dumps({
+                        "ok": True,
+                        "type": "record",
+                        "source": path.stem,
+                        "level": record.level,
+                        "lines": record.lines,
+                    }, ensure_ascii=False) + "\n"
+                ).encode("utf-8")
             )
+        follow = bool(request.get("follow", False))
+        writer.write(
+            (json.dumps({"ok": True, "type": "ready" if follow else "end", "files": len(paths)}) + "\n").encode()
+        )
+        await writer.drain()
+        if not follow:
+            return
+
+        # A separate read task detects when the CLI closes the subscription.
+        disconnect_task = asyncio.create_task(reader.read(1))
+        cursors: dict[str, dict[str, object]] = {}
+        try:
+            for path in paths:
+                try:
+                    stat = path.stat()
+                except OSError:
+                    continue
+                cursors[str(path)] = {
+                    "inode": stat.st_ino,
+                    "offset": stat.st_size,
+                    "pending": b"",
+                    "accepted": True,
+                    "level": "INFO",
+                }
+
+            while not disconnect_task.done():
+                current_paths = _log_paths(service)
+                for path in current_paths:
+                    key = str(path)
+                    try:
+                        stat = path.stat()
+                    except OSError:
+                        continue
+                    cursor = cursors.get(key)
+                    if cursor is None or cursor["inode"] != stat.st_ino or stat.st_size < int(cursor["offset"]):
+                        cursor = {
+                            "inode": stat.st_ino,
+                            "offset": 0,
+                            "pending": b"",
+                            "accepted": True,
+                            "level": "INFO",
+                        }
+                        cursors[key] = cursor
+                    try:
+                        with path.open("rb") as file:
+                            file.seek(int(cursor["offset"]))
+                            chunk = file.read()
+                            cursor["offset"] = file.tell()
+                    except OSError:
+                        continue
+                    if not chunk:
+                        continue
+                    data = bytes(cursor["pending"]) + chunk
+                    complete = data.splitlines(keepends=True)
+                    cursor["pending"] = b""
+                    if complete and not complete[-1].endswith((b"\n", b"\r")):
+                        cursor["pending"] = complete.pop()
+                    shared_file = path.name == "arc.log" and path.parent.name == "workspace"
+                    for raw in complete:
+                        line = raw.decode("utf-8", errors="replace").rstrip("\r\n")
+                        header = _parse_header(line)
+                        if header is not None:
+                            timestamp, record_level, logger_name = header
+                            cursor["level"] = record_level
+                            cursor["accepted"] = _record_matches(
+                                LogRecord(timestamp, record_level, logger_name, [line]),
+                                level=level,
+                                since=since,
+                                service=service,
+                                shared_file=shared_file,
+                            )
+                        if cursor["accepted"]:
+                            writer.write(
+                                (
+                                    json.dumps({
+                                        "ok": True,
+                                        "type": "line",
+                                        "source": path.stem,
+                                        "level": cursor["level"],
+                                        "line": line,
+                                    }, ensure_ascii=False) + "\n"
+                                ).encode("utf-8")
+                            )
+                await writer.drain()
+                try:
+                    await asyncio.wait_for(asyncio.shield(disconnect_task), timeout=0.25)
+                except TimeoutError:
+                    pass
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            return
+        finally:
+            if not disconnect_task.done():
+                disconnect_task.cancel()
+                try:
+                    await disconnect_task
+                except asyncio.CancelledError:
+                    pass
+
+    async def _stop_service(self, service_id: str) -> dict[str, object]:
+        if not service_id:
+            return {"ok": False, "error": "A service ID is required."}
+        try:
+            service = self._service_registry.get(service_id)
+        except KeyError:
+            return {"ok": False, "error": f"Unknown ARC service: {service_id}"}
+
+        dependants = [
+            item.config.name
+            for item in self._service_registry.iter_startup_order()
+            if service_id in item.config.depends_on
+            and item.process is not None
+            and item.process.is_alive()
+        ]
+        if dependants:
+            return {
+                "ok": False,
+                "error": (
+                    f"Cannot stop '{service_id}' while dependent services are running: "
+                    + ", ".join(sorted(dependants))
+                ),
+            }
+
+        await self._service_manager.stop(service)
+        logger.info("Service '%s' was stopped through the control socket", service_id)
+        return {"ok": True, "service": service_id, "state": service.state.value}
+
+    async def _status_response(self) -> dict[str, object]:
+        async def service_status(service) -> dict[str, object]:
+            process = service.process
+            running = process is not None and process.is_alive()
+            report = await process.status(timeout=0.75) if running and process is not None else None
+            started_at = service.started_at
+            uptime = (
+                max(0.0, (datetime.now(UTC) - started_at).total_seconds())
+                if started_at is not None and running
+                else 0.0
+            )
+            return {
+                "id": service.config.name,
+                "version": (
+                    service.config.version
+                    or (
+                        self._runtime.installed_version(service.config.package)
+                        if service.config.package else None
+                    )
+                    or "unknown"
+                ),
+                "state": service.state.value,
+                "pid": service.pid,
+                "running": running,
+                "started_at": started_at.isoformat() if started_at is not None else None,
+                "uptime_s": round(uptime, 1),
+                "ready": report.ready if report is not None else None,
+                "ready_reason": report.ready_reason if report is not None else None,
+                "healthy": report.healthy if report is not None else None,
+                "healthy_reason": report.healthy_reason if report is not None else None,
+                "restart_count": service.restart_count,
+                "last_error": service.last_error,
+            }
+
+        services = await asyncio.gather(
+            *(service_status(service) for service in self._service_registry.iter_startup_order())
+        )
         return {
             "ok": True,
+            "server": {
+                "pid": os.getpid(),
+                "started_at": self._started_at.isoformat(),
+                "uptime_s": round(max(0.0, (datetime.now(UTC) - self._started_at).total_seconds()), 1),
+                "state": "running" if not self._shutdown_event.is_set() else "stopping",
+            },
             "services": services,
         }
 
@@ -178,7 +390,7 @@ class Pulse:
         self,
         poll_interval: float = 2.0,
     ) -> None:
-        while True:
+        while not self._shutdown_event.is_set():
             for service in self._service_registry.iter_startup_order():
                 if service.state not in (
                     ServiceState.RUNNING,
@@ -232,7 +444,10 @@ class Pulse:
                 elif service.config.health == HEALTH_ACTION_STOP:
                     await self._service_manager.stop(service)
 
-            await asyncio.sleep(poll_interval)
+            try:
+                await asyncio.wait_for(self._shutdown_event.wait(), timeout=poll_interval)
+            except TimeoutError:
+                pass
 
     @staticmethod
     def _should_restart(
@@ -246,6 +461,9 @@ class Pulse:
         return False
 
     async def shutdown(self) -> None:
+        if self._shutdown_complete:
+            return
+        self._shutdown_event.set()
         # Stop producers/consumers before closing their broker. Unacknowledged
         # events remain persisted and are retried after the next Pulse startup.
         await self._service_manager.stop_all()
@@ -266,3 +484,4 @@ class Pulse:
             os.environ.pop("ARC_COMMUNICATION_SOCKET", None)
         else:
             os.environ["ARC_COMMUNICATION_SOCKET"] = self._previous_communication_socket
+        self._shutdown_complete = True

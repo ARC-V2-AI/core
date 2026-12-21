@@ -432,6 +432,7 @@ class Forge:
     def _service_config_entry(spec: ServiceSpec) -> dict[str, Any]:
         return {
             "package": spec.package,
+            "version": spec.version,
             "module": spec.module,
             "restart": spec.restart,
             "health": spec.health,

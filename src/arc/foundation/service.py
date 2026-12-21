@@ -25,6 +25,7 @@ class ServiceConfig:
     depends_on: list[str] = field(default_factory=list)
     package: str | None = None
     system_dependencies: list[SystemDependency] = field(default_factory=list)
+    version: str | None = None
 
 
 ServiceNode: TypeAlias = tuple[str, ServiceConfig]

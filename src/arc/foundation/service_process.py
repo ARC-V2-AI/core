@@ -33,6 +33,7 @@ class ServiceProcess:
     name: str
     module: str
     runtime_python: str
+    log_file: str | None = None
 
     started_at: datetime | None = field(default=None, init=False)
 
@@ -81,6 +82,8 @@ class ServiceProcess:
 
         if not os.path.isfile(runtime_python):
             raise FileNotFoundError(f"Runtime Python not found: {runtime_python}")
+        if self.log_file is not None:
+            os.makedirs(os.path.dirname(self.log_file), mode=0o700, exist_ok=True)
 
         pid = os.fork()
 
@@ -129,10 +132,15 @@ class ServiceProcess:
             # processes and let Pulse send the graceful IPC stop command.
             _ = signal.signal(signal.SIGINT, signal.SIG_IGN)
 
+            child_env = os.environ.copy()
+            if self.log_file is not None:
+                child_env["LOG_FILE"] = self.log_file
+                child_env["LOG_CONSOLE"] = "false"
+
             os.execve(
                 runtime_python,
                 argv,
-                os.environ.copy(),
+                child_env,
             )
 
         except BaseException:

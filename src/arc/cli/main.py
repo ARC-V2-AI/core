@@ -3,14 +3,18 @@ from __future__ import annotations
 import asyncio
 import sys
 from pathlib import Path
+from typing import Annotated
 from importlib.metadata import version as package_version
 
 import cyclopts
+from cyclopts import Parameter
 from rich.console import Console
 from rich.prompt import Confirm, Prompt
 from rich.table import Table
 
 from arc.boot.boot import main as boot
+from arc.cli.control import boot_lock_is_held, request_control, wait_for_shutdown
+from arc.cli.logs import show_logs
 from arc.cli.status import request_status
 from arc.forge.types import ServiceSpec
 from arc.forge.forge import (
@@ -159,6 +163,18 @@ def update(
     autofix: bool = False,
     debug: bool = False,
 ) -> None:
+    try:
+        active = asyncio.run(request_status())
+    except (FileNotFoundError, ConnectionError, OSError, TimeoutError):
+        active = None
+    if boot_lock_is_held() or (isinstance(active, dict) and active.get("ok")):
+        console.print(
+            "[yellow]ARC Core is running. Stop it before updating so service processes "
+            "cannot keep using code that was already imported. Run `arc stop`, then "
+            "`arc update`, then start ARC again with `arc` or `arc code`.[/yellow]"
+        )
+        raise SystemExit(1)
+
     console.print()
     console.print("[bold cyan]ARC-V2[/bold cyan] [dim]· FORGE[/dim]")
     console.print("[dim]────────────────────────────────────────────────────[/dim]")
@@ -433,6 +449,84 @@ def info(
     console.print(table)
 
 
+def _format_duration(seconds: float | int | None) -> str:
+    if seconds is None:
+        return "—"
+    value = max(0, int(seconds))
+    days, remainder = divmod(value, 86_400)
+    hours, remainder = divmod(remainder, 3_600)
+    minutes, secs = divmod(remainder, 60)
+    if days:
+        return f"{days}d {hours:02d}h"
+    if hours:
+        return f"{hours}h {minutes:02d}m"
+    if minutes:
+        return f"{minutes}m {secs:02d}s"
+    return f"{secs}s"
+
+
+@app.command
+def stop(
+    service: str | None = None,
+    *,
+    timeout: float = 30.0,
+) -> None:
+    """Stop one ARC service, or stop Pulse and all managed services."""
+    if service:
+        try:
+            response = asyncio.run(request_control("stop_service", service=service))
+        except (FileNotFoundError, ConnectionError, OSError, TimeoutError) as exc:
+            console.print(f"[red]Could not contact ARC Pulse:[/red] {exc}")
+            raise SystemExit(1) from None
+        if not response.get("ok"):
+            console.print(f"[red]Could not stop service:[/red] {response.get('error', 'unknown error')}")
+            raise SystemExit(1)
+        console.print(f"[green]✓ Stopped service[/green] '{service}'")
+        return
+
+    try:
+        response = asyncio.run(request_control("shutdown"))
+    except (FileNotFoundError, ConnectionError, OSError, TimeoutError) as exc:
+        if not boot_lock_is_held():
+            console.print("[yellow]ARC Core is not running.[/yellow]")
+            return
+        console.print(
+            "[red]ARC Core is running, but its control socket is unavailable.[/red] "
+            f"{exc}"
+        )
+        raise SystemExit(1) from None
+
+    if not response.get("ok"):
+        console.print(f"[red]Could not stop ARC Core:[/red] {response.get('error', 'unknown error')}")
+        raise SystemExit(1)
+
+    console.print("[dim]Shutdown requested. Waiting for services and Pulse to exit…[/dim]")
+    if not wait_for_shutdown(timeout):
+        console.print(
+            f"[red]ARC Core did not release its boot lock within {timeout:g} seconds.[/red] "
+            "Inspect `arc logs --level ERROR` before using a forced process kill."
+        )
+        raise SystemExit(1)
+    console.print("[green]✓ ARC Core stopped[/green]")
+
+
+@app.command
+def logs(
+    *,
+    follow: Annotated[bool, Parameter(alias="-f")] = False,
+    lines: Annotated[int, Parameter(alias="-n")] = 50,
+    service: str | None = None,
+    level: str | None = None,
+    since: str | None = None,
+) -> None:
+    """Show recent ARC logs, or follow new log entries like journalctl -f."""
+    try:
+        show_logs(lines=lines, follow=follow, service=service, level=level, since=since)
+    except ValueError as exc:
+        console.print(f"[red]Invalid log options:[/red] {exc}")
+        raise SystemExit(2) from None
+
+
 @app.command
 def status() -> None:
     try:
@@ -440,11 +534,10 @@ def status() -> None:
     except FileNotFoundError:
         console.print("[yellow]ARC is not running.[/yellow]")
         return
-    except (
-        ConnectionRefusedError,
-        ConnectionResetError,
-        OSError,
-    ) as exc:
+    except (ConnectionRefusedError, ConnectionResetError, OSError, TimeoutError) as exc:
+        if not boot_lock_is_held():
+            console.print("[yellow]ARC is not running.[/yellow]")
+            return
         console.print(f"[red]Could not connect to ARC:[/red] {exc}")
         raise SystemExit(1) from None
 
@@ -452,46 +545,52 @@ def status() -> None:
         console.print(f"[red]Error:[/red] {response.get('error', 'unknown error')}")
         raise SystemExit(1)
 
-    services = response.get(
-        "services",
-        [],
-    )
+    server = response.get("server") or {}
+    if server:
+        console.print(
+            f"[bold cyan]ARC Core[/bold cyan] [dim]v{package_version('arc-v2-core')}[/dim] "
+            f"[green]{server.get('state', 'running').upper()}[/green]  "
+            f"[dim]PID {server.get('pid', '—')} · Uptime {_format_duration(server.get('uptime_s'))}[/dim]"
+        )
+        if server.get("started_at"):
+            console.print(f"[dim]Started: {server['started_at']}[/dim]")
 
+    services = response.get("services", [])
     if not services:
         console.print("[dim]No services registered.[/dim]")
         return
 
-    table = Table(
-        title="ARC Services",
-        header_style="bold",
-    )
-
-    table.add_column(
-        "ID",
-        no_wrap=True,
-    )
-    table.add_column(
-        "State",
-        no_wrap=True,
-    )
-    table.add_column(
-        "PID",
-        no_wrap=True,
-    )
-    table.add_column(
-        "Restarts",
-        no_wrap=True,
-    )
+    table = Table(title="ARC Services", header_style="bold")
+    table.add_column("ID", no_wrap=True)
+    table.add_column("Version", no_wrap=True)
+    table.add_column("State", no_wrap=True)
+    table.add_column("Ready", no_wrap=True)
+    table.add_column("Health", no_wrap=True)
+    table.add_column("PID", no_wrap=True)
+    table.add_column("Uptime", no_wrap=True)
+    table.add_column("Restarts", no_wrap=True)
 
     for service in services:
+        ready = service.get("ready")
+        healthy = service.get("healthy")
+        ready_text = "yes" if ready is True else ("no" if ready is False else "—")
+        health_text = "healthy" if healthy is True else ("unhealthy" if healthy is False else "—")
         table.add_row(
-            service["id"],
-            service["state"],
-            str(service["pid"] or "—"),
-            str(service["restart_count"]),
+            str(service.get("id", "unknown")),
+            str(service.get("version") or "unknown"),
+            str(service.get("state", "unknown")),
+            ready_text,
+            health_text,
+            str(service.get("pid") or "—"),
+            _format_duration(service.get("uptime_s")),
+            str(service.get("restart_count", 0)),
         )
 
     console.print(table)
+    for service in services:
+        reason = service.get("last_error") or service.get("healthy_reason") or service.get("ready_reason")
+        if reason:
+            console.print(f"[yellow]{service.get('id', 'unknown')}:[/yellow] {reason}")
 
 
 @app.command

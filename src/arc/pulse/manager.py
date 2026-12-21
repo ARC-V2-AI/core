@@ -7,6 +7,7 @@ from pathlib import Path
 
 from arc_service.types import ProcessOutcome
 
+from arc.foundation.constants import ARC_DIR
 from arc.foundation.service import ServiceInstance, ServiceState
 from arc.foundation.service_process import ServiceProcess
 from arc.foundation.system_dependencies import (
@@ -63,6 +64,7 @@ class ServiceManager:
                 name=service.config.name,
                 module=service.config.module,
                 runtime_python=str(self._runtime_python),
+                log_file=str(ARC_DIR / "logs" / f"{service.config.name}.log"),
             )
 
             process.start()

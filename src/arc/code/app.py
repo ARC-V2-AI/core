@@ -574,11 +574,7 @@ class CodingAgentApp(App[None]):
                 with Horizontal(id="stream-header"):
                     yield Static("·", id="stream-marker")
                     yield Static("Ready.", id="stream-status")
-                    yield Static(
-                        "CTX —",
-                        id="context-indicator",
-                        tooltip="Prompt usage as a percentage of the usable context budget.",
-                    )
+                    yield Static("CTX —", id="context-indicator")
                     yield Button("Summarize", id="compact-now")
                     yield Static("OUTPUT", id="stream-kind")
                 yield Static("", id="live-output", markup=False)

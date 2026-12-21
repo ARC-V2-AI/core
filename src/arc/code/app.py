@@ -2588,7 +2588,7 @@ class CodingAgentApp(App[None]):
                 0, int(window) - usage["prompt_tokens"] - output_reserve - safety_margin
             )
         if agent_name == "MAIN":
-            percentage = usage["prompt_tokens"] / float(window) if window else 0.0
+            percentage = usage["prompt_tokens"] / max(1.0, float(window) - output_reserve - safety_margin) if window else 0.0
             context.update({
                 "prompt_tokens": usage["prompt_tokens"],
                 "remaining_tokens": remaining,

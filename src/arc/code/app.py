@@ -40,6 +40,7 @@ from typing import Any
 from textual import work
 from textual.app import App, ComposeResult
 from textual.binding import Binding
+from textual.events import Paste
 from textual.containers import Horizontal, Vertical
 from textual.screen import ModalScreen
 from textual.widgets import (
@@ -197,7 +198,8 @@ WORKFLOW
 - Use search_text with regex=true only for regular expressions; without it, searches are literal. Use web_search only when host network sharing is enabled.
 - Keep file API paths workspace-relative. In shell commands use /workspace/<path>; the SDK maps this to the selected host workspace. Never invent host paths or use sudo.
 - Make focused edits, run relevant checks, fix actual failures, and report only verified results.
-- Use start_process for a local dev server, browser_screenshot for a localhost preview, then read_file on the PNG to inspect it. Repeat only when the screenshot reveals a concrete issue.
+- Use start_process for a local dev server, browser_inspect for a localhost preview, then read_file on the PNG to inspect it. Review its DOM snapshot, HTTP status, JavaScript console errors, page errors and failed requests. Repeat only when the screenshot or diagnostics reveal a concrete issue.
+- For long-running work, after about 90 seconds and several meaningful completed actions, give one brief progress sentence describing verified work and the next step. Do not narrate every tool call, ask whether to continue, or interrupt a useful sequence.
 - Choose Native Tool Calls for ordinary work. When Programmatic Tool Calling is selected, write one short Python tool program that batches registered tools and returns only the useful result.
 - Delegate only bounded investigations where a second model materially helps. Never delegate routine command approvals or file-write approvals.
 
@@ -445,17 +447,18 @@ class CodingAgentApp(App[None]):
     #tool-call-feed { height: auto; max-height: 18; overflow-y: auto; }
     .tool-call-card { height: auto; max-height: 14; margin-bottom: 1; border: round #31445d; }
     .tool-call-detail { height: auto; max-height: 10; overflow-y: auto; padding: 0 1; color: #aebccd; }
-    #stream-panel { height: 1; min-height: 1; max-height: 1; border: none; padding: 0 1; background: transparent; }
-    #stream-header { height: 1; }
+    #stream-panel { height: 3; min-height: 3; max-height: 3; border: none; padding: 0 1; background: transparent; }
+    #stream-header { height: 3; min-height: 3; align-vertical: middle; }
     #stream-marker { width: 2; color: #64748b; }
     #stream-status { width: 1fr; color: #9fb3cc; }
-    #context-indicator { width: auto; min-width: 20; color: #93c5fd; text-style: bold; content-align: right middle; }
+    #context-indicator { width: auto; min-width: 10; color: #93c5fd; text-style: bold; content-align: right middle; }
     #context-indicator.context-warning { color: #fbbf24; }
     #context-indicator.context-critical { color: #f87171; }
-    #compact-now { width: 11; min-width: 11; height: 3; margin-left: 1; }
+    #compact-now { width: 13; min-width: 13; height: 3; margin-left: 1; }
     #stream-kind, #live-output, #reasoning-panel, #activity-panel, #side-pane { display: none; }
     #composer { height: auto; min-height: 9; max-height: 14; margin-top: 1; }
     #attachment-row { height: 3; min-height: 3; }
+    #attachment-preview { height: auto; min-height: 1; max-height: 4; padding: 0 1; color: #9fb3cc; }
     #attach-file { width: 14; height: 3; margin-right: 1; }
     #record-voice { width: 16; height: 3; margin-left: 1; }
     #prompt { height: 5; min-height: 3; border: round #475569; }
@@ -486,6 +489,11 @@ class CodingAgentApp(App[None]):
         self._voice_recording_path: Path | None = None
         self._attachment_lock = threading.Lock()
         self._attachment_workers = 0
+        self._attached_files: list[dict[str, Any]] = []
+        self._progress_tool_calls = 0
+        self._progress_successful_calls = 0
+        self._progress_last_update = time.monotonic()
+        self._progress_recent_steps: list[str] = []
         self._cancel_requested = threading.Event()
         self._voice_language = "de"
         self._voice_architecture = "small-streaming"
@@ -567,7 +575,7 @@ class CodingAgentApp(App[None]):
                     yield Static("·", id="stream-marker")
                     yield Static("Ready.", id="stream-status")
                     yield Static("CTX —", id="context-indicator")
-                    yield Button("Compact", id="compact-now")
+                    yield Button("Summarize", id="compact-now")
                     yield Static("OUTPUT", id="stream-kind")
                 yield Static("", id="live-output", markup=False)
             # Technical panels remain mounted for diagnostics and compatibility,
@@ -587,6 +595,7 @@ class CodingAgentApp(App[None]):
                 with Horizontal(id="attachment-row"):
                     yield Button("Attach file", id="attach-file")
                     yield Button("Record voice", id="record-voice")
+                yield Static("No files attached", id="attachment-preview", classes="muted")
                 yield TextArea("", id="prompt", show_line_numbers=False, soft_wrap=True)
                 with Horizontal(id="buttons"):
                     yield Button("Send  Ctrl+Enter", id="send", variant="primary")
@@ -2016,9 +2025,7 @@ class CodingAgentApp(App[None]):
             current["name"] = name
             current["agent"] = agent_name
 
-        self.query_one("#tool-calls-toggle", Collapsible).title = (
-            f"Activity · {len(self._tool_call_order)} tool calls"
-        )
+        self.query_one("#tool-calls-toggle", Collapsible).title = "Activity · Tool Calls"
         duration = duration_ms
         if duration is None and state == "RUNNING":
             duration = (time.monotonic() - started) * 1000
@@ -2258,6 +2265,11 @@ class CodingAgentApp(App[None]):
         if event.type == "tool_call_started":
             name = str(data.get("name", "tool"))
             call_id = str(data.get("call_id") or f"{agent_name}-{time.time_ns()}")
+            if name == "read_file":
+                arguments = data.get("arguments") or {}
+                self.call_from_thread(
+                    self._mark_attachment_used, str(arguments.get("path") or "")
+                )
             self.call_from_thread(
                 self._upsert_tool_call, call_id, agent_name, name, "RUNNING",
                 arguments=data.get("arguments")
@@ -2292,12 +2304,38 @@ class CodingAgentApp(App[None]):
                 "duration_ms": data.get("duration_ms"),
                 "agent": agent_name,
             })
+            self.call_from_thread(
+                self._maybe_progress_update, agent_name, name, bool(data.get("success", False))
+            )
         elif event.type == "tool_call_incomplete":
             self.call_from_thread(self._set_stream_status, "Incomplete tool call · not executed · recovering", "WARNING")
         elif event.type == "tool_call_recovery_started":
             self.call_from_thread(self._set_stream_status, "Repairing incomplete tool call · retrying", "RECOVERY")
         elif event.type == "agent_completed":
             self.call_from_thread(self._set_stream_status, "Verifying final result", "VERIFY")
+
+    def _maybe_progress_update(self, agent_name: str, tool_name: str, success: bool) -> None:
+        """Show sparse, deterministic progress after meaningful completed work."""
+        if agent_name != "MAIN":
+            return
+        self._progress_tool_calls += 1
+        if success:
+            self._progress_successful_calls += 1
+            self._progress_recent_steps.append(tool_name)
+            self._progress_recent_steps = self._progress_recent_steps[-5:]
+        elapsed = time.monotonic() - self._progress_last_update
+        if self._progress_successful_calls < 5 or elapsed < 60 or self._progress_tool_calls < 8:
+            return
+        steps = ", ".join(dict.fromkeys(self._progress_recent_steps[-3:]))
+        detail = f" · recent work: {steps}" if steps else ""
+        self._write_log(
+            f"Progress update · {self._progress_successful_calls} successful tool actions completed{detail}. Continuing with the next verification step.",
+            "#93c5fd",
+        )
+        self._progress_tool_calls = 0
+        self._progress_successful_calls = 0
+        self._progress_recent_steps.clear()
+        self._progress_last_update = time.monotonic()
 
     def _set_stream_status(self, message: str, kind: str = "INFO") -> None:
         self._stream_status_base = message
@@ -2545,7 +2583,7 @@ class CodingAgentApp(App[None]):
         if prompt is None or window is None:
             label = "CTX —"
         else:
-            label = f"CTX {percentage}% · {self._fmt_int(remaining)} free"
+            label = f"CTX {percentage}%"
 
         indicator = self.query_one("#context-indicator", Static)
         indicator.update(label)
@@ -2775,8 +2813,23 @@ class CodingAgentApp(App[None]):
                 self._pending_attachment_context = (
                     self._pending_attachment_context + block
                 )[-24_000:]
+                existing = next(
+                    (item for item in self._attached_files if item.get("path") == str(target)),
+                    None,
+                )
+                if existing is None:
+                    self._attached_files.append({
+                        "path": str(target),
+                        "display_path": display_path,
+                        "name": target.name,
+                        "kind": kind,
+                        "mime": mime,
+                        "state": "Ready · waiting to send",
+                        "characters": len(extracted),
+                    })
+            self.call_from_thread(self._refresh_attachment_preview)
             self.call_from_thread(
-                self._write_log, f"Attached {target.name} · {kind}", "#93c5fd"
+                self._write_log, f"Attached {target.name} · {kind} · ready for prompt", "#93c5fd"
             )
         except Exception as exc:
             self.call_from_thread(
@@ -3208,6 +3261,8 @@ class CodingAgentApp(App[None]):
         self.query_one("#activity-events", DataTable).clear(columns=False)
         self._show_activity_detail({"event": "New session", "state": "INFO"})
         self._pending_attachment_context = ""
+        self._attached_files.clear()
+        self._refresh_attachment_preview()
         self._usage_totals = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
         self._last_context.clear()
         self.query_one("#context-indicator", Static).update("CTX —")
@@ -3370,6 +3425,7 @@ class CodingAgentApp(App[None]):
             attachment_context = self._pending_attachment_context
             self._pending_attachment_context = ""
         if attachment_context:
+            self._mark_attachments_sent()
             prompt = (
                 "Use the following attached workspace file context as source material. "
                 "For edits, reopen the original file with read_file before changing it.\n"
@@ -3424,6 +3480,65 @@ class CodingAgentApp(App[None]):
         if not path:
             return
         self._attach_file_worker(path)
+
+    def on_paste(self, event: Paste) -> None:
+        """Treat pasted file URIs/paths as attachments; leave normal text paste alone."""
+        if self._busy:
+            return
+        paths: list[str] = []
+        for raw_line in str(event.text or "").splitlines():
+            line = raw_line.strip().strip('"')
+            if not line or line.startswith("#"):
+                continue
+            parsed = urlparse(line)
+            if parsed.scheme == "file":
+                if parsed.netloc not in {"", "localhost"}:
+                    continue
+                candidate = unquote(parsed.path)
+            else:
+                candidate = line
+            try:
+                target = Path(candidate).expanduser()
+                if target.is_file():
+                    resolved = str(target.resolve())
+                    if resolved not in paths:
+                        paths.append(resolved)
+            except (OSError, ValueError):
+                continue
+        if not paths:
+            return
+        event.stop()
+        for path in paths[:8]:
+            self._on_attachment_selected(path)
+
+    def _refresh_attachment_preview(self) -> None:
+        widget = self.query_one("#attachment-preview", Static)
+        if not self._attached_files:
+            widget.update("No files attached")
+            return
+        lines = [f"FILES · {len(self._attached_files)}"]
+        for item in self._attached_files[-4:]:
+            lines.append(f"{item['name']} · {item['kind']} · {item['state']}")
+        if len(self._attached_files) > 4:
+            lines.append(f"+ {len(self._attached_files) - 4} earlier files")
+        widget.update("\n".join(lines))
+
+    def _mark_attachments_sent(self) -> None:
+        for item in self._attached_files:
+            if item.get("state", "").startswith("Ready"):
+                item["state"] = "Included in model prompt"
+        self._refresh_attachment_preview()
+
+    def _mark_attachment_used(self, raw_path: str) -> None:
+        if not raw_path:
+            return
+        value = raw_path.strip()
+        for item in self._attached_files:
+            display = str(item.get("display_path") or "")
+            absolute = str(item.get("path") or "")
+            if value in {display, absolute, f"/workspace/{display}"} or Path(value).name == item.get("name"):
+                item["state"] = "Opened by read_file tool"
+        self._refresh_attachment_preview()
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         if event.button.id == "attach-file":

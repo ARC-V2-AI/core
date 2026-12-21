@@ -431,6 +431,7 @@ class CodingAgentApp(App[None]):
     #context-indicator { width: auto; min-width: 20; color: #93c5fd; text-style: bold; content-align: right middle; }
     #context-indicator.context-warning { color: #fbbf24; }
     #context-indicator.context-critical { color: #f87171; }
+    #compact-now { width: 11; min-width: 11; height: 3; margin-left: 1; }
     #stream-kind, #live-output, #reasoning-panel, #activity-panel, #side-pane { display: none; }
     #composer { height: auto; min-height: 9; max-height: 14; margin-top: 1; }
     #attachment-row { height: 3; min-height: 3; }
@@ -545,6 +546,7 @@ class CodingAgentApp(App[None]):
                     yield Static("·", id="stream-marker")
                     yield Static("Ready.", id="stream-status")
                     yield Static("CTX —", id="context-indicator")
+                    yield Button("Compact", id="compact-now")
                     yield Static("OUTPUT", id="stream-kind")
                 yield Static("", id="live-output", markup=False)
             # Technical panels remain mounted for diagnostics and compatibility,
@@ -1917,6 +1919,11 @@ class CodingAgentApp(App[None]):
             )
         elif event_type == "task_checkpoint_updated":
             self.call_from_thread(self._set_stream_status, "Task checkpoint saved", "CONTEXT")
+        elif event_type == "context_manual_compaction_requested":
+            self.call_from_thread(self._set_stream_status, "Compaction queued · waiting for a safe boundary", "CONTEXT")
+        elif event_type == "context_manual_compaction_unavailable":
+            message = str(event.data.get("message") or "No safe context segment is available to compact.")
+            self.call_from_thread(self._write_log, message, "#fbbf24")
         elif event_type == "context_compaction_started":
             self.call_from_thread(self._set_stream_status, "Preparing context", "CONTEXT")
         elif event_type == "context_compaction_completed":
@@ -3173,6 +3180,66 @@ class CodingAgentApp(App[None]):
         self._write_log(f"New session · {self.session_id}", "#86efac")
         self._update_history_count()
 
+    def _start_manual_compaction(self) -> None:
+        if self.main_agent is None:
+            return
+        if self._busy:
+            try:
+                self.main_agent.request_compaction()
+                self._write_log(
+                    "Compaction queued. It will run after the current complete tool cycle.",
+                    "#fbbf24",
+                )
+            except Exception as exc:
+                self._write_log(f"Could not queue compaction: {exc}", "#fca5a5")
+            return
+
+        self._busy = True
+        self.query_one("#send", Button).disabled = True
+        self.query_one("#prompt", TextArea).disabled = True
+        self.query_one("#compact-now", Button).disabled = True
+        self._set_stream_status("Compacting context", "CONTEXT")
+        threading.Thread(
+            target=self._manual_compaction_worker,
+            name="arc-code-context-compaction",
+            daemon=True,
+        ).start()
+
+    def _manual_compaction_worker(self) -> None:
+        try:
+            result = self.main_agent.compact_now()
+            self.call_from_thread(self._finish_manual_compaction, result, None)
+        except Exception as exc:
+            self.call_from_thread(
+                self._finish_manual_compaction, None,
+                f"{type(exc).__name__}: {exc}",
+            )
+
+    def _finish_manual_compaction(
+        self, result: dict[str, Any] | None, error: str | None,
+    ) -> None:
+        self._busy = False
+        self.query_one("#send", Button).disabled = False
+        self.query_one("#prompt", TextArea).disabled = False
+        self.query_one("#compact-now", Button).disabled = False
+        if error:
+            self._write_log(f"Context compaction failed: {error}", "#fca5a5")
+            self._set_stream_status("Compaction failed · task history unchanged", "ERROR")
+        elif result and result.get("compacted"):
+            self._write_log(
+                "Context compacted safely. The full transcript remains in the session archive.",
+                "#86efac",
+            )
+            self._set_stream_status("Context compacted · ready to continue", "CONTEXT")
+            current = self._last_context.get("MAIN")
+            if current:
+                self._update_context_indicator(current)
+        else:
+            reason = (result or {}).get("reason") or "No complete history/tool cycles are safe to remove yet."
+            self._write_log(f"Compaction not needed or not safe: {reason}", "#fbbf24")
+            self._set_stream_status("Context unchanged · no safe segment to compact", "CONTEXT")
+        self.query_one("#prompt", TextArea).focus()
+
     def _handle_command(self, prompt: str) -> bool:
         command, _, args = prompt.strip().partition(" ")
         command = command.lower()
@@ -3184,11 +3251,7 @@ class CodingAgentApp(App[None]):
             self._write_log(f"Session saved · {record.id}", "#86efac")
             return True
         if command == "/compact":
-            try:
-                result = self.main_agent.compact()
-                self._write_log(f"Context compacted · {json.dumps(result, ensure_ascii=False, default=str)[:700]}", "#86efac")
-            except Exception as exc:
-                self._write_log(f"Compaction unavailable: {exc}", "#fca5a5")
+            self._start_manual_compaction()
             return True
         if command == "/plan":
             self.query_one("#execution-mode", Select).value = "plan"
@@ -3333,6 +3396,8 @@ class CodingAgentApp(App[None]):
             self.action_toggle_settings()
         elif event.button.id == "settings-close":
             self.action_close_settings()
+        elif event.button.id == "compact-now":
+            self._start_manual_compaction()
         elif event.button.id == "stop":
             self.action_cancel_task()
         elif event.button.id == "record-voice":

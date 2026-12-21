@@ -460,6 +460,10 @@ def test_settings_drawer_uses_supported_textual_overlay_layout():
 def test_context_indicator_is_visible_and_updates_from_governor_events():
     source = (Path(__file__).parents[1] / "src" / "arc" / "code" / "app.py").read_text(encoding="utf-8")
     assert 'id="context-indicator"' in source
+    assert 'id="compact-now"' in source
+    assert 'def _start_manual_compaction(self)' in source
+    assert 'self.main_agent.request_compaction()' in source
+    assert 'self.main_agent.compact_now()' in source
     assert '"context_usage_updated"' in source
     assert 'def _update_context_indicator(self, data: dict[str, Any])' in source
     assert "compaction_approaching" in source

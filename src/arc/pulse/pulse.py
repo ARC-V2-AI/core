@@ -214,7 +214,7 @@ class Pulse:
             )
         follow = bool(request.get("follow", False))
         writer.write(
-            (json.dumps({"ok": True, "type": "ready" if follow else "end"}) + "\n").encode()
+            (json.dumps({"ok": True, "type": "ready" if follow else "end", "files": len(paths)}) + "\n").encode()
         )
         await writer.drain()
         if not follow:

@@ -1010,21 +1010,19 @@ class CodingAgentApp(App[None]):
     #shell-label, #network-label { margin-left: 0; }
     #allow-shell, #share-network { width: 7; min-width: 7; height: 3; min-height: 3; }
     #context-details-value { height: auto; max-height: 5; color: #94a3b8; padding: 0 1; }
-    Screen.-wide {
-        #project-label { width: 1fr; min-width: 5; }
-        #execution-mode { width: 14; min-width: 12; }
-        #reasoning-effort { width: 17; min-width: 15; }
-        #reasoning-label { width: 8; min-width: 7; }
-        #show-reasoning { width: 6; min-width: 5; }
-    }
-    Screen.-normal {
-        #project-label { display: none; }
-        #settings-button { width: 10; min-width: 10; }
-        #execution-mode { width: 13; min-width: 11; }
-        #reasoning-effort { width: 15; min-width: 13; }
-        #reasoning-label { display: none; }
-        #show-reasoning { width: 5; min-width: 5; }
-    }
+    /* Flat selectors are valid TCSS and scope responsive styles to the active Screen class. */
+    Screen.-wide #project-label { width: 1fr; min-width: 5; }
+    Screen.-wide #execution-mode { width: 14; min-width: 12; }
+    Screen.-wide #reasoning-effort { width: 17; min-width: 15; }
+    Screen.-wide #reasoning-label { width: 8; min-width: 7; }
+    Screen.-wide #show-reasoning { width: 6; min-width: 5; }
+
+    Screen.-normal #project-label { display: none; }
+    Screen.-normal #settings-button { width: 10; min-width: 10; }
+    Screen.-normal #execution-mode { width: 13; min-width: 11; }
+    Screen.-normal #reasoning-effort { width: 15; min-width: 13; }
+    Screen.-normal #reasoning-label { display: none; }
+    Screen.-normal #show-reasoning { width: 5; min-width: 5; }
 
     #stream-kind, #live-output, #reasoning-panel, #activity-panel, #side-pane { display: none; }
     #composer { height: auto; min-height: 6; max-height: 11; margin-top: 1; }

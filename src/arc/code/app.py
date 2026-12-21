@@ -1512,6 +1512,282 @@ class CodingAgentApp(App[None]):
                 error=f"{type(exc).__name__}: {str(exc)}",
             )
 
+    def _settings(self) -> dict[str, Any]:
+        def integer(widget_id: str, fallback: int, minimum: int, maximum: int) -> int:
+            try:
+                value = int(self.query_one(f"#{widget_id}", Input).value.strip())
+            except (ValueError, AttributeError):
+                value = fallback
+            return max(minimum, min(maximum, value))
+
+        try:
+            temperature = float(self.query_one("#temperature", Input).value.strip())
+        except (ValueError, AttributeError):
+            temperature = 0.2
+        temperature = max(0.0, min(2.0, temperature))
+
+        overflow_value = self.query_one("#overflow-policy", Select).value
+        overflow = str(overflow_value or "truncate").strip().lower()
+        if overflow not in {"truncate", "reject"}:
+            overflow = "truncate"
+
+        execution_mode = str(self.query_one("#execution-mode", Select).value or "build")
+        if execution_mode not in {"build", "plan", "work"}:
+            execution_mode = "build"
+        approval_mode = str(self.query_one("#approval-mode", Select).value or "manual")
+        if approval_mode not in {"manual", "review", "none"}:
+            approval_mode = "manual"
+        if execution_mode == "work":
+            approval_mode = "none"
+        elif execution_mode == "build":
+            approval_mode = "manual"
+
+        context_limit = integer(
+            "context-limit", self.context_capacity, 256, self.context_capacity
+        )
+        subagent_context_limit = integer(
+            "subagent-context-limit",
+            min(DEFAULT_SUBAGENT_CONTEXT, context_limit),
+            256,
+            context_limit,
+        )
+        # Keep a small operational margin. The server's native token inspection
+        # remains authoritative because its chat template adds model-specific tokens.
+        output_ceiling = max(64, context_limit - 256)
+        max_output_tokens = integer("max-output", 2048, 64, min(8192, output_ceiling))
+
+        self._set_context_input("context-limit", context_limit)
+        self._set_context_input("subagent-context-limit", subagent_context_limit)
+        self.query_one("#max-output", Input).value = str(max_output_tokens)
+        reasoning_effort = str(self.query_one("#reasoning-effort", Select).value or "medium")
+        if reasoning_effort not in {"auto", "none", "low", "medium", "high"}:
+            reasoning_effort = "medium"
+        max_tool_call_tokens = integer(
+            "max-tool-call", 8192, 256, max(256, context_limit - 256)
+        )
+        self.query_one("#max-tool-call", Input).value = str(max_tool_call_tokens)
+        return {
+            "max_output_tokens": max_output_tokens,
+            "max_tool_call_tokens": max_tool_call_tokens,
+            "context_limit": context_limit,
+            "subagent_context_limit": subagent_context_limit,
+            "subagent_max_tool_call_tokens": min(
+                max_tool_call_tokens, max(256, subagent_context_limit // 8)
+            ),
+            "temperature": temperature,
+            "reasoning_effort": reasoning_effort,
+            "context_overflow": overflow,
+            "allow_shell": self.query_one("#allow-shell", Switch).value,
+            "share_network": self.query_one("#share-network", Switch).value,
+            "tool_strategy": str(self.query_one("#tool-strategy", Select).value or "native"),
+            "execution_mode": execution_mode,
+            "approval_mode": approval_mode,
+        }
+
+    def _set_context_input(self, widget_id: str, value: int) -> None:
+        """Set a token input without mistaking the resulting event for user input."""
+        text_value = str(value)
+        if widget_id == "context-limit":
+            self._programmatic_context_value = text_value
+        self._updating_context_inputs = True
+        try:
+            self.query_one(f"#{widget_id}", Input).value = text_value
+        finally:
+            self._updating_context_inputs = False
+
+    def on_input_changed(self, event: Input.Changed) -> None:
+        if event.input.id != "context-limit":
+            return
+        current = event.input.value
+        if self._programmatic_context_value == current:
+            self._programmatic_context_value = None
+            return
+        self._programmatic_context_value = None
+        self._context_input_dirty = True
+
+    def _apply_permission_setting(self, widget_id: str, enabled: bool) -> None:
+        """Apply explicit Shell/Network policy to the current task and sandbox."""
+        key = "share_network" if widget_id == "share-network" else "allow_shell"
+        self._current_settings[key] = bool(enabled)
+        if widget_id == "share-network":
+            self._browser_preflight_cache = None
+            affected = ("inspect", "research")
+        else:
+            affected = ("execute",)
+        if enabled:
+            for capability in affected:
+                self._blocked_capabilities.pop(capability, None)
+        else:
+            for capability in affected:
+                self._active_capabilities.discard(capability)
+                if self.main_agent is not None:
+                    self.main_agent.disable_tools(self._capability_groups.get(capability, []))
+        self._update_capability_view()
+        self._write_log(
+            f"Permission updated · {key} {'enabled' if enabled else 'disabled'}",
+            "#86efac" if enabled else "#fbbf24",
+        )
+
+    def _set_permission_toggle(self, widget_id: str, enabled: bool) -> None:
+        """Apply an explicit permission choice returned by ask_user."""
+        switch = self.query_one(f"#{widget_id}", Switch)
+        if bool(switch.value) != bool(enabled):
+            switch.value = bool(enabled)
+        self._apply_permission_setting(widget_id, bool(enabled))
+
+    def on_switch_changed(self, event: Switch.Changed) -> None:
+        """Keep safety settings and visible ON/OFF indicators synchronized."""
+        switch_id = event.switch.id
+        status_ids = {
+            "allow-shell": "shell-state",
+            "share-network": "network-state",
+        }
+        if switch_id in {"allow-shell", "share-network"}:
+            self._apply_permission_setting(str(switch_id), bool(event.value))
+        if switch_id == "show-reasoning":
+            panel = self.query_one("#reasoning-panel", Collapsible)
+            panel.display = bool(event.value)
+            panel.collapsed = not bool(event.value)
+            if event.value:
+                self.query_one("#reasoning-output", Static).update(
+                    self._current_reasoning or "No reasoning emitted for this turn."
+                )
+        status_id = status_ids.get(switch_id or "")
+        if status_id is not None:
+            status = self.query_one(f"#{status_id}", Static)
+            status.update("ON" if event.value else "OFF")
+            status.styles.color = "#34d399" if event.value else "#64748b"
+
+    def on_select_changed(self, event: Select.Changed) -> None:
+        """Synchronize execution mode, approval policy, and their explanations."""
+        widget_id = event.select.id
+        if widget_id == "execution-mode":
+            mode = str(event.value or "build")
+            self._plan_mode = mode == "plan"
+            self._work_only = mode == "work"
+            approval = self.query_one("#approval-mode", Select)
+            if self._work_only:
+                approval.value = "none"
+                approval.disabled = True
+            elif mode == "build":
+                approval.value = "manual"
+                approval.disabled = self._busy
+            else:
+                approval.disabled = True
+            shell = self.query_one("#allow-shell", Switch)
+            shell.disabled = self._plan_mode or self._busy
+            if self._plan_mode and shell.value:
+                shell.value = False
+            descriptions = {
+                "build": "Ask mode · prompts before writes and unsandboxed commands.",
+                "plan": "Plan mode · read-only exploration and proposal.",
+                "work": "Auto mode · workspace edits and sandboxed commands run without routine approval.",
+            }
+            self.query_one("#execution-mode-description", Static).update(
+                descriptions.get(mode, descriptions["build"])
+            )
+            self.query_one("#prompt-mode-label", Static).update(
+                "PLAN" if mode == "plan" else "TASK"
+            )
+            self._update_approval_description()
+            self.query_one("#send", Button).label = "Send  Enter"
+            return
+        if widget_id == "approval-mode":
+            self._update_approval_description()
+        elif widget_id == "voice-language":
+            self._voice_language = str(event.value or "de")
+        elif widget_id == "voice-architecture":
+            self._voice_architecture = str(event.value or "small-streaming")
+        elif widget_id == "reasoning-effort":
+            descriptions = {
+                "auto": "Follow the model's native template behavior.",
+                "none": "Disable model-native reasoning when supported.",
+                "low": "Use a small reasoning budget.",
+                "medium": "Use a balanced reasoning budget.",
+                "high": "Allow a larger reasoning budget; model behavior remains template-dependent.",
+            }
+            self.query_one("#reasoning-description", Static).update(
+                descriptions.get(str(event.value), descriptions["medium"])
+            )
+
+    def _update_approval_description(self) -> None:
+        mode = str(self.query_one("#approval-mode", Select).value or "manual")
+        execution_mode = str(self.query_one("#execution-mode", Select).value or "build")
+        if execution_mode == "work":
+            text = "Auto mode · guarded workspace edits and Bubblewrap shell. Network sharing is a separate opt-in."
+        elif execution_mode == "plan":
+            text = "Plan mode is read-only."
+        else:
+            text = "Ask mode · approve file writes and shell commands individually."
+        self.query_one("#approval-description", Static).update(text)
+
+    @work(thread=True, exclusive=True, group="sandbox")
+    def preflight_sandbox_worker(self) -> None:
+        """Check the selected sandbox configuration before the first shell call."""
+        settings = self._current_settings or {}
+        if settings.get("execution_mode") != "work" or not settings.get("allow_shell", True):
+            return
+        try:
+            sandbox = self._get_workspace_sandbox()
+            status = sandbox.status()
+            network = status.get("network", "disabled")
+            self.call_from_thread(
+                self._write_log,
+                f"Sandbox ready · network {network}",
+                "#86efac",
+            )
+        except Exception as exc:
+            self.call_from_thread(
+                self._write_log,
+                f"Sandbox unavailable · {type(exc).__name__}: {exc}",
+                "#fca5a5",
+            )
+
+    def _get_workspace_sandbox(self):
+        """Return a reusable SDK sandbox using the selected network policy."""
+        if self.client is None:
+            raise RuntimeError("Inference Client is not initialized.")
+        network = bool(getattr(self, "_current_settings", {}).get("share_network", False))
+        if self._sandbox is not None and self._sandbox_network != network:
+            self._sandbox.close()
+            self._sandbox = None
+        if self._sandbox is not None:
+            return self._sandbox
+        factory = getattr(self.client, "sandbox", None)
+        if not callable(factory):
+            raise RuntimeError("This inference-client version has no OS sandbox API (Bubblewrap support missing).")
+        if network:
+            try:
+                self._sandbox = factory(self.workspace, share_network=True)
+            except TypeError as exc:
+                raise RuntimeError(
+                    "Update inference-client: this version does not support opt-in sandbox networking."
+                ) from exc
+        else:
+            self._sandbox = factory(self.workspace)
+        self._sandbox_network = network
+        return self._sandbox
+
+    def on_unmount(self) -> None:
+        if self.main_agent is not None:
+            try:
+                self.main_agent.save(title=f"ARC Code · {self.workspace.name}")
+                self._write_session_marker()
+            except Exception:
+                pass
+        sandbox, self._sandbox = self._sandbox, None
+        if sandbox is not None:
+            try:
+                sandbox.close()
+            except Exception:
+                pass
+        client, self.client = self.client, None
+        if client is not None:
+            try:
+                client.close()
+            except Exception:
+                pass
+
     def _create_main_agent(self, settings: dict[str, Any] | None = None):
         assert self.client is not None
         settings = settings or self._settings()

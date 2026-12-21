@@ -585,6 +585,11 @@ class CodingAgentApp(App[None]):
                     yield Static("No context handoff has occurred.", id="subagent-context-details", markup=False)
         with Vertical(id="settings-drawer"):
             yield Static("ADVANCED SETTINGS", id="settings-title")
+            yield Static("TASK MODE", id="settings-task-heading")
+            yield Static("TASK", id="prompt-mode-label")
+            yield Static("Auto mode", id="execution-mode-description")
+            yield Static("ON", id="shell-state")
+            yield Static("OFF", id="network-state")
             yield Static("Approval policy", id="approval-label")
             yield Select(
                 [("Manual approval", "manual"), ("Subagent review", "review"), ("Automatic · guarded", "none")],

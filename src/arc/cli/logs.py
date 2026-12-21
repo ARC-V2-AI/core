@@ -138,7 +138,13 @@ def _render(console: Console, record: LogRecord) -> None:
         console.print(Text(line, style=style))
 
 
-def _tail(paths: list[Path], count: int, level: str | None, since: datetime | None) -> list[tuple[Path, LogRecord]]:
+def _tail(
+    paths: list[Path],
+    count: int,
+    level: str | None,
+    since: datetime | None,
+    service: str | None = None,
+) -> list[tuple[Path, LogRecord]]:
     found: list[tuple[Path, LogRecord]] = []
     for path in paths:
         for record in _read_records(path):
@@ -233,7 +239,7 @@ def show_logs(
         console.print("[yellow]No ARC log files found.[/yellow] Start ARC or check LOG_FILE.")
         return
 
-    records = _tail(paths, lines, selected_level, since_time)
+    records = _tail(paths, lines, selected_level, since_time, service=service)
     for _path, record in records:
         _render(console, record)
     if not follow:

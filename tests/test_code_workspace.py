@@ -528,7 +528,7 @@ def test_arc_code_uses_harness_task_hud_without_tool_count_progress():
     assert "task_checkpoint_updated" in source
     assert "Progress update ·" not in source
     assert "_maybe_progress_update" not in source
-    assert "self.main_agent.task_state" in source
+    assert 'getattr(self.main_agent, "task_state", {})' in source
 
 
 def test_arc_code_starts_with_minimal_context_and_stages_capabilities():

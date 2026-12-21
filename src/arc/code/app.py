@@ -2055,6 +2055,12 @@ class CodingAgentApp(App[None]):
             if capability == "research" and not bool(self._current_settings.get("share_network", False)):
                 return {"ok": False, "available": False, "message": "Research requires the Network toggle to be enabled. Do not retry network tools while it is disabled."}
             if capability == "inspect":
+                if not bool(self._current_settings.get("share_network", False)):
+                    return {
+                        "ok": False, "available": False, "capability": capability,
+                        "message": "Host browser inspection needs the Network toggle because the dev server runs inside an isolated sandbox.",
+                        "next_step": "Ask the user to enable the Network toggle before starting a local preview. Do not retry browser inspection while it is disabled.",
+                    }
                 available, reason = self._browser_support()
                 if not available:
                     return {

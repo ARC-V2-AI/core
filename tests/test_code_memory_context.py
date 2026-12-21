@@ -121,6 +121,7 @@ def test_no_records_returns_empty_context() -> None:
 def test_context_limit_validation() -> None:
     with pytest.raises(ValueError, match="non-negative"):
         load_task_memory_context(FakeMemoryClient(), "task", max_chars=-1)
+    assert load_task_memory_context(FakeMemoryClient(), "task", max_chars=0) == ("", 0)
 
 
 def test_save_explicit_preference_uses_shared_global_namespace() -> None:

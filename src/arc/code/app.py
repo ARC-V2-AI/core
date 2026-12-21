@@ -947,12 +947,16 @@ class CodingAgentApp(App[None]):
     #tool-calls-toggle { height: auto; min-height: 1; }
     #chat-scroll { height: 1fr; overflow-y: auto; }
     #conversation { height: 1fr; min-height: 8; border: none; padding: 0 1; scrollbar-gutter: stable; }
-    #tool-calls-panel { height: auto; min-height: 0; border: none; padding: 0 1; margin: 0; background: transparent; }
-    #tool-call-heading { display: none; }
-    #tool-call-feed { height: auto; max-height: 18; overflow-y: auto; }
-    .tool-call-card { height: auto; max-height: 14; margin-bottom: 1; border: round #31445d; }
-    .tool-call-detail { height: auto; max-height: 10; overflow-y: auto; padding: 0 1; color: #aebccd; }
-    #stream-panel { height: 3; min-height: 3; max-height: 3; border: none; padding: 0 1; background: transparent; }
+    #tool-calls-panel { height: auto; min-height: 1; max-height: 10; border: none; padding: 0 1; margin: 0; background: transparent; }
+    #tool-call-heading { display: flex; height: 1; min-height: 1; margin: 0 1; }
+    #tool-call-title { width: auto; color: #7dd3fc; text-style: bold; }
+    #tool-call-count { width: 1fr; text-align: right; color: #64748b; }
+    #tool-call-feed { height: auto; max-height: 8; overflow-y: auto; }
+    .tool-call-card { height: auto; max-height: 6; margin-bottom: 0; padding: 0 1; border: none; }
+    .tool-call-title { height: 1; min-height: 1; color: #d3a85c; }
+    .tool-call-detail { height: auto; max-height: 4; overflow-y: auto; padding: 0 1; color: #aebccd; }
+    #stream-panel { height: 4; min-height: 4; max-height: 4; border: none; padding: 0 1; background: transparent; }
+    #current-event { height: 1; min-height: 1; padding: 0 3; color: #94a3b8; }
     #task-hud { height: 6; min-height: 6; max-height: 6; padding: 0 1; background: #101827; border: round #26364a; }
     #task-hud-main { height: 1; min-height: 1; }
     #task-hud-tools { height: 2; min-height: 2; }
@@ -1135,17 +1139,19 @@ class CodingAgentApp(App[None]):
             with Vertical(id="chat-scroll"):
                 yield RichLog(id="conversation", wrap=True, markup=False, highlight=False)
                 with Vertical(id="tool-calls-panel"):
-                    with Collapsible(title="Activity · Tool Calls", id="tool-calls-toggle", collapsed=True):
-                        with Vertical(id="tool-call-feed"):
-                            yield Static("No tool calls yet.", id="tool-call-empty", classes="muted")
+                    with Horizontal(id="tool-call-heading"):
+                        yield Static("ACTIVITY", id="tool-call-title")
+                        yield Static("Waiting for tool calls", id="tool-call-count", classes="muted")
+                    with Vertical(id="tool-call-feed"):
+                        yield Static("No tool calls yet.", id="tool-call-empty", classes="muted")
             with Vertical(id="stream-panel"):
                 with Horizontal(id="stream-header"):
                     yield Static("·", id="stream-marker")
                     yield Static("Ready.", id="stream-status")
-                    yield Static("CTX —", id="context-indicator")
                     yield Button("Context", id="context-details-toggle")
                     yield Button("Summarize", id="compact-now")
                     yield Static("OUTPUT", id="stream-kind")
+                yield Static("EVENT · waiting for activity", id="current-event", markup=False)
                 yield Static("", id="live-output", markup=False)
             with Vertical(id="task-hud"):
                 with Horizontal(id="task-hud-main"):
@@ -3443,13 +3449,11 @@ class CodingAgentApp(App[None]):
                 footer_widget,
                 classes="tool-call-detail",
             )
-            card = Collapsible(
-                body, title=f"{agent_name} · {name} · {state}",
-                collapsed=True, classes="tool-call-card",
-            )
+            header = Static(f"{agent_name} · {name} · {state}", classes="tool-call-title", markup=False)
+            card = Vertical(header, body, classes="tool-call-card")
             feed.mount(card)
             current = {
-                "card": card, "arguments": arguments_widget,
+                "card": card, "header": header, "arguments": arguments_widget,
                 "result": result_widget, "footer": footer_widget,
                 "agent": agent_name, "name": name,
             }
@@ -3464,11 +3468,10 @@ class CodingAgentApp(App[None]):
             current["name"] = name
             current["agent"] = agent_name
 
-        self.query_one("#tool-calls-toggle", Collapsible).title = "Activity · Tool Calls"
         duration = duration_ms
         if duration is None and state == "RUNNING":
             duration = (time.monotonic() - started) * 1000
-        current["card"].title = f"{agent_name} · {name} · {state}"
+        current["header"].update(f"{agent_name} · {name} · {state}")
         if arguments is not None:
             current["arguments"].update(_bounded_activity_value(arguments) or "—")
         if result is not None:
@@ -3492,7 +3495,6 @@ class CodingAgentApp(App[None]):
         # Keep the original placeholder mounted. Textual removes children
         # asynchronously, so removing and immediately remounting another
         # widget with the same ID can raise DuplicateIds.
-        self.query_one("#tool-calls-toggle", Collapsible).title = "Activity · Tool Calls"
         for child in list(feed.children):
             if child is not empty_state:
                 child.remove()
@@ -3503,6 +3505,7 @@ class CodingAgentApp(App[None]):
         self._tool_call_started_at.clear()
         self._announced_tool_calls.clear()
         self._active_tool_call_id = None
+        self.query_one("#tool-call-count", Static).update("Waiting for tool calls")
 
     def _show_activity_detail(self, item: dict[str, Any]) -> None:
         from rich.text import Text
@@ -3649,6 +3652,22 @@ class CodingAgentApp(App[None]):
         self.query_one("#activity-count", Static).update(
             f"{len(self._activity_order)} events · select a row for details"
         )
+        self.query_one("#tool-call-count", Static).update(
+            f"{len(self._tool_call_order)} tool calls"
+        )
+        latest = merged
+        current_event = self.query_one("#current-event", Static)
+        current_event.update(
+            f"EVENT  {latest.get('time', time.strftime('%H:%M:%S'))}  ·  "
+            f"{latest.get('agent', 'MAIN')}  ·  "
+            f"{latest.get('event', latest.get('tool', 'Activity'))}  ·  "
+            f"{latest.get('state', 'INFO')}"
+        )
+        state_color = {
+            "FAILED": "#fca5a5", "BLOCKED": "#fbbf24", "WARNING": "#fbbf24",
+            "RUNNING": "#7dd3fc", "DONE": "#86efac", "INFO": "#94a3b8",
+        }.get(str(latest.get("state", "INFO")).upper(), "#94a3b8")
+        current_event.styles.color = state_color
 
         if self._activity_follow_latest or self._selected_activity_id is None:
             self._selected_activity_id = visible_ids[-1] if visible_ids else None

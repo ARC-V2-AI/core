@@ -959,6 +959,13 @@ class CodingAgentApp(App[None]):
     #tool-call-title { width: auto; color: #7dd3fc; text-style: bold; }
     #tool-call-count { width: 1fr; text-align: right; color: #64748b; }
     #tool-call-feed { height: auto; max-height: 8; overflow-y: auto; }
+    #subagent-panel { display: none; height: auto; max-height: 18; min-height: 0; margin: 0 1 1 1; padding: 0 1; border-left: thick #7c6bb1; background: #101827; }
+    #subagent-heading { height: 1; min-height: 1; }
+    #subagent-title { width: auto; color: #c4b5fd; text-style: bold; }
+    #subagent-state { width: 1fr; color: #a78bfa; text-align: right; }
+    #subagent-task { height: auto; max-height: 3; color: #cbd5e1; }
+    #subagent-preview { height: auto; max-height: 9; min-height: 2; overflow-y: auto; padding: 0 1; color: #cbd5e1; }
+    #subagent-token { height: 1; color: #94a3b8; }
     .tool-call-card { height: auto; max-height: 6; margin-bottom: 0; padding: 0 1; border: none; }
     .tool-call-title { height: 1; min-height: 1; color: #d3a85c; }
     .tool-call-detail { height: auto; max-height: 4; overflow-y: auto; padding: 0 1; color: #aebccd; }
@@ -1143,6 +1150,15 @@ class CodingAgentApp(App[None]):
                         yield Static("Waiting for tool calls", id="tool-call-count", classes="muted")
                     with Vertical(id="tool-call-feed"):
                         yield Static("No tool calls yet.", id="tool-call-empty", classes="muted")
+                with Vertical(id="subagent-panel"):
+                    with Horizontal(id="subagent-heading"):
+                        yield Static("SUBAGENT", id="subagent-title")
+                        yield Static("IDLE", id="subagent-state")
+                    yield Static("No delegated task.", id="subagent-task", markup=False)
+                    yield RichLog(id="subagent-preview", wrap=True, markup=False, highlight=False)
+                    yield Static("Usage: —", id="subagent-token", markup=False)
+                    with Collapsible(title="Runtime context handoff", id="subagent-context-panel", collapsed=True):
+                        yield Static("No context handoff has occurred.", id="subagent-context-details", markup=False)
             with Vertical(id="stream-panel"):
                 with Horizontal(id="stream-header"):
                     yield Static("·", id="stream-marker")
@@ -1197,13 +1213,6 @@ class CodingAgentApp(App[None]):
             with Vertical(id="agent-panel"):
                 yield Static("State: INITIALIZING", id="main-state")
                 yield Static("History: 0 messages", id="history-state")
-            with Vertical(id="subagent-panel"):
-                yield Static("State: IDLE", id="subagent-state")
-                yield Static("No delegated task.", id="subagent-task", markup=False)
-                yield RichLog(id="subagent-preview", wrap=True, markup=False, highlight=False)
-                yield Static("Usage: —", id="subagent-token", markup=False)
-                with Collapsible(title="Runtime context handoff", id="subagent-context-panel", collapsed=True):
-                    yield Static("No context handoff has occurred.", id="subagent-context-details", markup=False)
         with Vertical(id="settings-overlay-host"):
             with Vertical(id="settings-drawer"):
                 with Horizontal(id="settings-header"):
@@ -4055,7 +4064,9 @@ class CodingAgentApp(App[None]):
         self.query_one(widget_id, Static).update(f"{label}: {state}")
 
     def _set_subagent_state(self, state: str, details: str) -> None:
-        self.query_one("#subagent-state", Static).update(f"Subagent: {state}")
+        panel = self.query_one("#subagent-panel")
+        panel.display = True
+        self.query_one("#subagent-state", Static).update(state.upper())
         self.query_one("#subagent-task", Static).update(details)
 
     def _set_subagent_task(self, task: str) -> None:

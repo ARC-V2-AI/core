@@ -453,6 +453,7 @@ class CodingAgentApp(App[None]):
         self._attachment_workers = 0
         self._cancel_requested = threading.Event()
         self._voice_language = "de"
+        self._voice_architecture = "small-streaming"
         self.model_name = "connecting"
         self._requested_context_limit = _env_context_limit()
         self.context_capacity = self._requested_context_limit
@@ -594,8 +595,12 @@ class CodingAgentApp(App[None]):
                               ("Medium", "medium"), ("High", "high")],
                              value="medium", id="reasoning-effort", allow_blank=False)
                 yield Static("Effort is a request-level hint.", id="reasoning-description")
+                yield Static("Show model reasoning", classes="muted")
                 yield Switch(value=False, id="show-reasoning", tooltip="Show the reasoning text emitted by the local model when available.")
+                yield Static("Voice language", classes="muted")
                 yield Select([("Automatic language", "auto"), ("German", "de"), ("English", "en")], value="de", id="voice-language", allow_blank=False)
+                yield Static("Voice recognition quality · higher quality uses more CPU", classes="muted")
+                yield Select([("Accurate · small-streaming", "small-streaming"), ("Fast · tiny-streaming", "tiny-streaming")], value="small-streaming", id="voice-architecture", allow_blank=False)
                 yield Input(value="8192", id="max-tool-call")
                 yield Switch(value=True, id="shell-row")
                 yield Static("ON", id="shell-state")
@@ -846,6 +851,8 @@ class CodingAgentApp(App[None]):
             self._update_approval_description()
         elif widget_id == "voice-language":
             self._voice_language = str(event.value or "de")
+        elif widget_id == "voice-architecture":
+            self._voice_architecture = str(event.value or "small-streaming")
         elif widget_id == "reasoning-effort":
             descriptions = {
                 "auto": "Follow the model's native template behavior.",
@@ -2700,7 +2707,9 @@ class CodingAgentApp(App[None]):
                 self._set_stream_status, "Transcribing voice with local Moonshine STT", "THINKING"
             )
             language = self._voice_language if self._voice_language != "auto" else None
-            transcription = self.client.audio.transcribe(path, language=language)
+            transcription = self.client.audio.transcribe(
+                path, language=language, architecture=self._voice_architecture
+            )
             transcript = transcription.text.strip()
             if not transcript:
                 self.call_from_thread(

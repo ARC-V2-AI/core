@@ -70,20 +70,19 @@ def format_capability_status(
     blocked: dict[str, str] | None = None,
     max_tools: int = 12,
 ) -> str:
-    """Render the currently permitted model-visible tools and capability state."""
+    """Render the currently permitted model-visible tools and compact capability state."""
     base = list(dict.fromkeys(str(item) for item in base_tools))
-    active = [str(item) for item in active_tools if str(item) not in set(base)]
+    base_set = set(base)
+    active = [str(item) for item in active_tools if str(item) not in base_set]
     allowed = list(dict.fromkeys([*base, *active]))
     groups = list(dict.fromkeys(str(item) for item in active_capabilities))
-    lines = [
-        "ALLOWED NOW  " + (", ".join(allowed[:max_tools]) or "none"),
-        "LOADED       " + (", ".join(groups) or "base tools only"),
-    ]
     reasons = blocked or {}
+    capability_summary = "loaded: " + (", ".join(groups) or "base only")
     if reasons:
-        lines.append(
-            "BLOCKED      " + " · ".join(
-                f"{name}: {str(reason)[:90]}" for name, reason in list(reasons.items())[:3]
-            )
+        capability_summary += " · blocked: " + ", ".join(
+            f"{name} ({str(reason)[:44]})" for name, reason in list(reasons.items())[:2]
         )
-    return "\n".join(lines)
+    return "\n".join([
+        "ALLOWED NOW  " + (", ".join(allowed[:max_tools]) or "none"),
+        "CAPABILITIES  " + capability_summary,
+    ])

@@ -173,11 +173,13 @@ def format_capability_catalog(
     lines = [
         "ARC CAPABILITY MAP",
         "Capability discovery and activation are owned by ARC. The full registry is not exposed as native tools.",
-        "Only use tools currently listed as PRELOADED. A family marked UNAVAILABLE or BLOCKED must not be requested again this task.",
-        "Do not guess tool names. request_capability is a one-time activation request for an eligible family; never repeat a rejected request.",
+        "Only use tools currently listed as PRELOADED or ALWAYS AVAILABLE. A family marked UNAVAILABLE or BLOCKED must not be requested again this task.",
+        "ask_user is always available, including Auto mode. request_capability is a one-time activation request; never repeat a rejected request.",
     ]
     for name, item in CAPABILITY_CATALOG.items():
-        if name in loaded:
+        if name == "ask_user":
+            state = "ALWAYS AVAILABLE"
+        elif name in loaded:
             state = "PRELOADED"
         elif tool_strategy != "native":
             state = "UNAVAILABLE: switch Tool Strategy to Native tools to load this capability."

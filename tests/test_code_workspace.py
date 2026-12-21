@@ -394,9 +394,14 @@ def test_attachment_dialog_supports_path_drop_and_native_picker() -> None:
     app_path = Path(__file__).parents[1] / "src" / "arc" / "code" / "app.py"
     source = app_path.read_text(encoding="utf-8")
     assert "class AttachmentScreen" in source
-    assert "Drop a file from your desktop into this path field" in source
+    assert "Desktop drag-and-drop depends on terminal paste support" in source
     assert '"zenity"' in source
     assert '"kdialog"' in source
+    assert "org.freedesktop.portal.FileChooser.OpenFile" in source
+    assert "xdg-desktop-portal" in source
+    assert "PySide6" not in source
+    assert "tkinter" not in source
+    assert "AttachmentListScreen" in source
     assert "self.push_screen(AttachmentScreen()" in source
     assert "def _resolve_attachment_path" in source
 
@@ -516,7 +521,7 @@ def test_arc_code_context_indicator_is_unambiguous_and_summarize_button_is_visib
     assert 'yield Button("Summarize", id="compact-now")' in source
     assert 'label = f"CTX {percentage}%"' in source
     assert 'label = f"CTX {percentage}% · {self._fmt_int(remaining)} free"' not in source
-    assert "#stream-panel { height: 3;" in source
+    assert "#stream-panel { height: 2;" in source
     assert 'self.query_one("#tool-calls-toggle", Collapsible).title = "Activity · Tool Calls"' in source
 
 
@@ -547,7 +552,7 @@ def test_arc_code_starts_with_minimal_context_and_stages_capabilities():
     assert 'def project_memory(' in source
     assert 'memory=False' in block
     assert 'def request_capability(' in source
-    assert 'Host browser inspection needs the Network toggle' in source
+    assert 'Browser inspection requires the Network toggle' in source
     assert 'def _reset_tool_capabilities(' in source
     assert 'registry = getattr(agent, "available_tools", agent.tools)' in source
 
@@ -627,3 +632,167 @@ def test_context_indicator_uses_textual_compatible_static_constructor():
     app_path = Path(__file__).parents[1] / "src" / "arc" / "code" / "app.py"
     source = app_path.read_text(encoding="utf-8")
     assert 'yield Static("CTX —", id="context-indicator")' in source
+
+
+def test_capability_catalog_is_visible_and_website_tasks_preload_execute_and_inspect():
+    from arc.code.capabilities import infer_initial_capabilities, format_capability_catalog
+
+    selected = infer_initial_capabilities(
+        "Build a responsive website and visually inspect the browser preview",
+        execution_mode="work", tool_strategy="native",
+        allow_shell=True, share_network=True,
+    )
+    assert "execute" in selected
+    assert "inspect" in selected
+
+    prompt = format_capability_catalog(
+        execution_mode="work", tool_strategy="native",
+        allow_shell=True, share_network=True,
+        preloaded=selected,
+    )
+    for family in ("execute", "inspect", "git", "ask_user", "delegate", "research", "memory", "plan_ui"):
+        assert f"- {family} [" in prompt
+    assert "start_process" in prompt
+    assert "wait_for_process" in prompt
+    assert "browser_inspect" in prompt
+    assert "Do not wait for the user to explicitly say" not in prompt
+
+
+def test_capability_preflight_selects_research_and_git_and_respects_plan_mode():
+    from arc.code.capabilities import infer_initial_capabilities
+
+    research = infer_initial_capabilities(
+        "Research the latest prices and compare current alternatives with sources",
+        execution_mode="build", tool_strategy="native",
+        allow_shell=True, share_network=True,
+    )
+    assert "research" in research
+
+    git = infer_initial_capabilities(
+        "Review the Git repository changes and prepare a commit",
+        execution_mode="build", tool_strategy="native",
+        allow_shell=True, share_network=False,
+    )
+    assert "git" in git
+
+    plan = infer_initial_capabilities(
+        "Create a roadmap and architecture trade-off comparison",
+        execution_mode="plan", tool_strategy="native",
+        allow_shell=True, share_network=False,
+    )
+    assert "plan_ui" in plan
+    assert "execute" not in plan
+
+    assert infer_initial_capabilities(
+        "Build and test a website", execution_mode="work",
+        tool_strategy="programmatic", allow_shell=True, share_network=True,
+    ) == []
+
+
+def test_capability_catalog_reports_disabled_prerequisites_instead_of_advertising_tools():
+    from arc.code.capabilities import format_capability_catalog
+
+    prompt = format_capability_catalog(
+        execution_mode="work", tool_strategy="native",
+        allow_shell=False, share_network=False,
+    )
+    assert "execute [UNAVAILABLE: Shell is disabled" in prompt
+    assert "inspect [UNAVAILABLE: enable the Network toggle" in prompt
+    assert "research [UNAVAILABLE: enable the Network toggle" in prompt
+    assert "plan_ui [PLAN MODE ONLY]" in prompt
+
+
+def test_server_process_tools_are_idempotent_and_expose_readiness_guards():
+    source = (Path(__file__).parents[1] / "src" / "arc" / "code" / "app.py").read_text(encoding="utf-8")
+    assert "def _process_dedupe_key" in source
+    assert "_managed_processes.get(key)" in source
+    assert '"already_running": True' in source
+    assert '"port_in_use": True' in source
+    assert "def wait_for_process(" in source
+    assert "readiness_confirmed" in source
+    assert "Do not start a duplicate server" in source
+
+
+def test_long_running_servers_are_not_started_with_blocking_run_command():
+    from arc.code.app import _looks_like_long_running_server
+
+    assert _looks_like_long_running_server("python3 -m http.server 8080")
+    assert _looks_like_long_running_server("npm run dev -- --host 0.0.0.0")
+    assert _looks_like_long_running_server("uvicorn app:app --reload --port 8000")
+    assert not _looks_like_long_running_server("npm run build")
+    assert not _looks_like_long_running_server("pytest -q")
+
+
+def test_streamed_text_does_not_overwrite_an_active_tool_status():
+    source = (Path(__file__).parents[1] / "src" / "arc" / "code" / "app.py").read_text(encoding="utf-8")
+    start = source.index("    def _append_live")
+    end = source.index("    def _end_turn", start)
+    block = source[start:end]
+    assert "if not accumulated or self._active_tool_call_id:" in block
+    assert '"Writing response"' not in block
+    assert '"Generating response"' in block
+
+
+def test_ask_user_accepts_select_alias_and_name_as_field_identifier():
+    from arc.code.app import _normalize_user_question_spec
+
+    spec = _normalize_user_question_spec({
+        "fields": [{
+            "name": "layout",
+            "type": "select",
+            "label": "Layout",
+            "options": ["Centered", "Left aligned"],
+        }]
+    })
+    assert spec["fields"][0]["id"] == "layout"
+    assert spec["fields"][0]["type"] == "single_select"
+    assert [option["value"] for option in spec["fields"][0]["options"]] == [
+        "Centered", "Left aligned"
+    ]
+
+
+def test_plan_ui_is_bounded_and_supports_tables_charts_and_checklists():
+    from arc.code.ui_protocol import normalize_plan_ui_spec
+
+    normalized = normalize_plan_ui_spec({
+        "title": "Project options",
+        "blocks": [
+            {"type": "table", "title": "Options", "columns": ["Option", "Risk"], "rows": [["A", "Low"]]},
+            {"type": "bar_chart", "title": "Effort", "items": [{"label": "A", "value": 4}]},
+            {"type": "checklist", "items": ["Inspect", {"label": "Test", "checked": True}]},
+            {"type": "diagram", "content": "A --> B"},
+        ],
+    })
+    assert [block["type"] for block in normalized["blocks"]] == [
+        "table", "bar_chart", "checklist", "diagram"
+    ]
+    assert normalized["blocks"][2]["items"][1]["checked"] is True
+
+    with pytest.raises(ValueError, match="Unsupported Plan UI block type"):
+        normalize_plan_ui_spec({"blocks": [{"type": "html", "content": "<script/>"}]})
+    with pytest.raises(ValueError, match="table row"):
+        normalize_plan_ui_spec({
+            "blocks": [{"type": "table", "columns": ["A", "B"], "rows": [["only one"]]}]
+        })
+
+
+def test_file_paste_extraction_supports_local_uri_and_absolute_paths(tmp_path: Path):
+    from arc.code.app import _extract_file_paths_from_paste
+
+    first = tmp_path / "notes with spaces.txt"
+    second = tmp_path / "other.txt"
+    first.write_text("a", encoding="utf-8")
+    second.write_text("b", encoding="utf-8")
+    pasted = f"{first.as_uri()}\n{second}\nhttps://example.com/not-a-file"
+    result = _extract_file_paths_from_paste(pasted)
+    assert result == [str(first.resolve()), str(second.resolve())]
+
+
+def test_arc_code_preloads_capabilities_before_context_preflight_and_hides_context_inspector():
+    source = (Path(__file__).parents[1] / "src" / "arc" / "code" / "app.py").read_text(encoding="utf-8")
+    worker = source.split("def _run_prompt_worker", 1)[1].split("def _attach_file_worker", 1)[0]
+    assert "self._preflight_capabilities(prompt, settings)" in worker
+    assert "self._capability_map_prompt(settings, preloaded, unavailable)" in worker
+    assert "task_prompt = capability_map" in worker
+    assert 'self._inspect_context("MAIN", self.main_agent, task_prompt, settings)' in worker
+    assert "#context-details-toggle, #context-details-panel { display: none; }" in source

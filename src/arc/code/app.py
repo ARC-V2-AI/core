@@ -953,10 +953,55 @@ class CodingAgentApp(App[None]):
             self._write_log("New session started · previous session remains saved.", "#94a3b8")
         else:
             self._write_log(f"Resumed session · {self.session_id}", "#94a3b8")
+            # A saved transcript is durable history, not a live Runtime KV
+            # context. Rehydrate only a deterministic task checkpoint plus two
+            # recent turns; full history remains archived in SessionStore.
+            try:
+                state = getattr(self.main_agent, "task_state", {})
+                active = state.get("active_task", {}) if isinstance(state, dict) else {}
+                active = active if isinstance(active, dict) else {}
+                previous = getattr(self.main_agent, "summary", None) or {}
+                messages = self.main_agent.messages
+                latest_user = next(
+                    (str(item.get("content") or "") for item in reversed(messages)
+                     if item.get("role") == "user"),
+                    "Continue the previous workspace task.",
+                )
+                summary = {
+                    "goal": str(active.get("goal") or previous.get("goal") or latest_user)[:800],
+                    "constraints": list(active.get("constraints") or previous.get("constraints") or [])[:6],
+                    "important_facts": list(previous.get("important_facts") or [])[:6],
+                    "decisions": list(active.get("decisions") or previous.get("decisions") or [])[:6],
+                    "completed_tasks": list(active.get("completed_steps") or previous.get("completed_tasks") or [])[-8:],
+                    "open_tasks": list(active.get("open_tasks") or previous.get("open_tasks") or [])[:6],
+                    "next_action": str(
+                        active.get("next_action") or previous.get("next_action")
+                        or "Inspect the current workspace state and continue from the latest request."
+                    )[:500],
+                    "summary_source": "deterministic_harness_checkpoint",
+                }
+                compacted = self.main_agent.compact(
+                    summary=summary, keep_recent_turns=2, max_summary_tokens=256
+                )
+                if compacted.get("compacted"):
+                    self._write_log(
+                        f"Session restored · compact checkpoint · {compacted.get('prompt_tokens', '—')} prompt tokens",
+                        "#93c5fd",
+                    )
+                else:
+                    self._write_log(
+                        "Session restored · no safe older turns to compact; retained the existing short transcript.",
+                        "#94a3b8",
+                    )
+            except Exception as exc:
+                self._write_log(
+                    f"Session checkpoint compaction skipped: {type(exc).__name__}: {str(exc)[:240]}",
+                    "#fbbf24",
+                )
         try:
             self.main_agent.initialize()
         except Exception as exc:
-            self._write_log(f"Memory initialization warning: {exc}", "#fbbf24")
+            self._write_log(f"Optional memory initialization warning: {exc}", "#fbbf24")
         try:
             context = self.main_agent.create_runtime_context()
             self._record_context_handoff("Runtime context ready", {
@@ -971,6 +1016,7 @@ class CodingAgentApp(App[None]):
             )
         self._write_session_marker()
         self.query_one("#prompt", TextArea).focus()
+        self._update_task_hud(stage="READY")
         self._write_log("Ready. Describe a task or attach a file.", "#86efac")
 
     def on_unmount(self) -> None:

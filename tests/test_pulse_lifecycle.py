@@ -76,3 +76,109 @@ def test_control_client_disconnect_during_response_is_not_a_pulse_error():
         assert writer.closed
 
     asyncio.run(run())
+
+
+def test_service_startup_retries_only_after_process_exits_before_ready(tmp_path):
+    import asyncio
+    from types import SimpleNamespace
+    from arc.pulse.manager import ServiceManager
+    from arc.foundation.service import ServiceState
+
+    class FakeProcess:
+        def __init__(self):
+            self.closed = False
+
+        def is_alive(self):
+            return False
+
+        def close(self):
+            self.closed = True
+
+    manager = ServiceManager(
+        registry=SimpleNamespace(),
+        runtime_python=tmp_path / "python",
+    )
+    starts = []
+    waits = []
+    processes = []
+
+    async def fake_start(service):
+        process = FakeProcess()
+        processes.append(process)
+        service.process = process
+        service.pid = 1000 + len(processes)
+        service.state = ServiceState.RUNNING
+        starts.append(service.pid)
+
+    async def fake_wait_ready(service):
+        waits.append(service.pid)
+        if len(waits) == 1:
+            service.state = ServiceState.FAILED
+            raise RuntimeError("Handshake failed: connection reset by peer")
+
+    manager.start = fake_start
+    manager.wait_ready = fake_wait_ready
+    service = SimpleNamespace(
+        config=SimpleNamespace(name="inference-runtime"),
+        process=None,
+        pid=None,
+        state=ServiceState.STOPPED,
+        last_error=None,
+    )
+
+    asyncio.run(manager._start_and_wait(service, wait_on_deps=True))
+
+    assert len(starts) == 2
+    assert len(waits) == 2
+    assert processes[0].closed is True
+    assert service.process is processes[1]
+    assert service.state is ServiceState.RUNNING
+
+
+def test_service_startup_does_not_restart_a_live_slow_process(tmp_path):
+    import asyncio
+    from types import SimpleNamespace
+    from arc.pulse.manager import ServiceManager
+    from arc.foundation.service import ServiceState
+
+    class FakeProcess:
+        def __init__(self):
+            self.closed = False
+
+        def is_alive(self):
+            return True
+
+        def close(self):
+            self.closed = True
+
+    manager = ServiceManager(
+        registry=SimpleNamespace(),
+        runtime_python=tmp_path / "python",
+    )
+    process = FakeProcess()
+    starts = []
+
+    async def fake_start(service):
+        starts.append(True)
+        service.process = process
+        service.pid = 1234
+
+    async def fake_wait_ready(service):
+        raise TimeoutError("service still loading")
+
+    manager.start = fake_start
+    manager.wait_ready = fake_wait_ready
+    service = SimpleNamespace(
+        config=SimpleNamespace(name="inference-runtime"),
+        process=None,
+        pid=None,
+        state=ServiceState.RUNNING,
+        last_error=None,
+    )
+
+    with pytest.raises(TimeoutError, match="still loading"):
+        asyncio.run(manager._start_and_wait(service, wait_on_deps=True))
+
+    assert len(starts) == 1
+    assert process.closed is False
+    assert service.process is process

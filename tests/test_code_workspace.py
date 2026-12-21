@@ -529,9 +529,12 @@ def test_arc_code_context_indicator_is_unambiguous_and_summarize_button_is_visib
     app_path = Path(__file__).parents[1] / "src" / "arc" / "code" / "app.py"
     source = app_path.read_text(encoding="utf-8")
     assert 'yield Button("Summarize", id="compact-now")' in source
-    assert 'label = f"CTX {percentage}%"' in source
+    assert 'label = f"CTX {self._fmt_int(prompt)} / {self._fmt_int(window)} · {percentage}%"' in source
     assert 'label = f"CTX {percentage}% · {self._fmt_int(remaining)} free"' not in source
     assert "#stream-panel { height: 4;" in source
+    assert 'yield Static("CTX —", id="context-indicator")' in source
+    composer_footer = source.split('with Horizontal(id="buttons"):', 1)[1].split('with Vertical(id="side-pane"):', 1)[0]
+    assert 'id="context-indicator"' in composer_footer
     assert 'id="current-event"' in source
     assert 'yield Static("EVENT · waiting for activity", id="current-event"' in source
     assert 'id="tool-call-heading"' in source
@@ -941,3 +944,47 @@ def test_runtime_configuration_uses_shared_typed_constants():
     assert 'os.getenv("XDG_CURRENT_DESKTOP", "")' in source
     assert 'os.getenv("ARC_RUNTIME_URL"' not in source
     assert 'os.getenv("ARC_RUNTIME_N_CTX"' not in source
+
+
+def test_arc_code_topbar_exposes_modes_thinking_and_reasoning_visibility() -> None:
+    app_path = Path(__file__).parents[1] / "src" / "arc" / "code" / "app.py"
+    source = app_path.read_text(encoding="utf-8")
+    topbar = source.split('with Horizontal(id="topbar"):', 1)[1].split('with Vertical(id="chat-scroll"):', 1)[0]
+    assert '("Normal", "build")' in topbar
+    assert '("Autonomous", "work")' in topbar
+    assert '("Plan", "plan")' in topbar
+    assert '("Thinking · Off", "none")' in topbar
+    assert 'id="reasoning-effort"' in topbar
+    assert 'id="show-reasoning"' in topbar
+    assert 'id="settings-button"' in topbar
+    assert 'id="tool-strategy"' not in topbar
+    assert 'id="allow-shell"' not in topbar
+    assert 'id="share-network"' not in topbar
+
+
+def test_settings_drawer_groups_execution_model_runtime_sandbox_and_voice_controls() -> None:
+    app_path = Path(__file__).parents[1] / "src" / "arc" / "code" / "app.py"
+    source = app_path.read_text(encoding="utf-8")
+    drawer = source.split('with Vertical(id="settings-drawer"):', 1)[1].split('yield Footer()', 1)[0]
+    for heading in (
+        "EXECUTION & PERMISSIONS", "MODEL & CONTEXT", "THINKING & REASONING",
+        "RUNTIME & RESOURCES", "SANDBOX PACKAGES", "VOICE",
+    ):
+        assert heading in drawer
+    for control_id in (
+        "approval-mode", "tool-strategy", "allow-shell", "share-network",
+        "max-output", "context-limit", "subagent-context-limit",
+        "max-tool-call", "temperature", "overflow-policy",
+        "runtime-details", "memory-details", "token-status", "usage-status",
+        "voice-language", "voice-architecture",
+    ):
+        assert f'id="{control_id}"' in drawer
+    assert '#settings-drawer { width: 92;' in source
+
+
+def test_execution_modes_have_explicit_user_facing_behavior_descriptions() -> None:
+    source = (Path(__file__).parents[1] / "src" / "arc" / "code" / "app.py").read_text(encoding="utf-8")
+    assert "Normal · can ask whenever a decision or permission is needed." in source
+    assert "Autonomous · completes the task independently" in source
+    assert "Plan · research, compare and prepare a proposal" in source
+

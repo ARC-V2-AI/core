@@ -520,11 +520,97 @@ def test_arc_code_context_indicator_is_unambiguous_and_summarize_button_is_visib
     assert 'self.query_one("#tool-calls-toggle", Collapsible).title = "Activity · Tool Calls"' in source
 
 
-def test_arc_code_has_sparse_progress_updates():
+def test_arc_code_uses_harness_task_hud_without_tool_count_progress():
     app_path = Path(__file__).parents[1] / "src" / "arc" / "code" / "app.py"
     source = app_path.read_text(encoding="utf-8")
-    assert "def _maybe_progress_update(" in source
-    assert "self._progress_successful_calls < 5" in source
+    assert 'id="task-hud"' in source
+    assert "def _update_task_hud(" in source
+    assert "task_checkpoint_updated" in source
+    assert "Progress update ·" not in source
+    assert "_maybe_progress_update" not in source
+    assert "self.main_agent.task_state" in source
+
+
+def test_arc_code_starts_with_minimal_context_and_stages_capabilities():
+    app_path = Path(__file__).parents[1] / "src" / "arc" / "code" / "app.py"
+    source = app_path.read_text(encoding="utf-8")
+    start = source.index("    def _create_main_agent")
+    end = source.index("    def _browser_support", start)
+    block = source[start:end]
+    assert 'memory=False' in block
+    assert 'enable_notes=False' in block
+    assert 'agent.set_available_tools(self._base_tool_names)' in block
+    assert '"execute": [' in block
+    assert '"inspect": [' in block
+    assert '"ask_user": ["ask_user"]' in block
+    assert 'def request_capability(' in source
+    assert 'def _reset_tool_capabilities(' in source
+    assert 'registry = getattr(agent, "available_tools", agent.tools)' in source
+
+
+def test_arc_code_resume_rebuilds_runtime_context_from_compact_checkpoint():
+    app_path = Path(__file__).parents[1] / "src" / "arc" / "code" / "app.py"
+    source = app_path.read_text(encoding="utf-8")
+    start = source.index("    def _complete_session_choice")
+    end = source.index("    def on_unmount", start)
+    block = source[start:end]
+    assert "self.main_agent.compact(" in block
+    assert "keep_recent_turns=2" in block
+    assert 'summary_source": "deterministic_harness_checkpoint"' in block
+    assert "create_runtime_context()" in block
+
+
+def test_arc_code_browser_tools_share_preflight_and_inspection():
+    app_path = Path(__file__).parents[1] / "src" / "arc" / "code" / "app.py"
+    source = app_path.read_text(encoding="utf-8")
+    assert "def _browser_support(" in source
+    assert 'shutil.which("chromium")' in source
+    screenshot = source.split("def browser_screenshot(", 1)[1].split("@tool", 1)[0]
+    assert "return browser_inspect(url, path=path, full_page=full_page)" in screenshot
+    assert "Install Playwright" in source
+    assert "Do not try to install browser packages in the sandbox" in source
+
+
+def test_arc_code_renders_bounded_typed_user_questions():
+    from arc.code.app import _normalize_user_question_spec
+
+    spec = _normalize_user_question_spec({
+        "title": "Choose a preview target",
+        "fields": [
+            {
+                "id": "devices",
+                "type": "multi_select",
+                "label": "Devices",
+                "options": ["Desktop", "Mobile"],
+                "default": ["Mobile"],
+            },
+            {"id": "confirm", "type": "confirm", "label": "Proceed?"},
+            {"id": "port", "type": "number", "label": "Port", "default": 3000},
+        ],
+    })
+    assert spec["title"] == "Choose a preview target"
+    assert [field["type"] for field in spec["fields"]] == [
+        "multi_select", "confirm", "number"
+    ]
+    assert spec["fields"][0]["default"] == ["Mobile"]
+
+    with pytest.raises(ValueError, match="between one and six fields"):
+        _normalize_user_question_spec({
+            "fields": [{"id": f"field-{i}", "type": "text"} for i in range(7)]
+        })
+    with pytest.raises(ValueError, match="Unsupported question field type"):
+        _normalize_user_question_spec({
+            "fields": [{"id": "x", "type": "html"}]
+        })
+
+
+def test_context_details_panel_uses_runtime_metrics_only():
+    app_path = Path(__file__).parents[1] / "src" / "arc" / "code" / "app.py"
+    source = app_path.read_text(encoding="utf-8")
+    assert 'id="context-details-panel"' in source
+    assert 'id="context-details-value"' in source
+    assert "def _update_context_details(" in source
+    assert "Per-component breakdown  not reported by this Runtime version" in source
 
 
 def test_context_indicator_uses_textual_compatible_static_constructor():

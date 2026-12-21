@@ -2,11 +2,12 @@ from __future__ import annotations
 
 import asyncio
 import sys
-from datetime import UTC, datetime
 from pathlib import Path
+from typing import Annotated
 from importlib.metadata import version as package_version
 
 import cyclopts
+from cyclopts import Parameter
 from rich.console import Console
 from rich.prompt import Confirm, Prompt
 from rich.table import Table
@@ -511,8 +512,8 @@ def stop(
 @app.command
 def logs(
     *,
-    follow: bool = False,
-    lines: int = 50,
+    follow: Annotated[bool, Parameter(alias="-f")] = False,
+    lines: Annotated[int, Parameter(alias="-n")] = 50,
     service: str | None = None,
     level: str | None = None,
     since: str | None = None,

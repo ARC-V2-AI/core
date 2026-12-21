@@ -480,3 +480,17 @@ def test_new_session_clears_visible_context_and_usage_state():
     assert "self._last_context.clear()" in block
     assert 'self.query_one("#context-indicator", Static).update("CTX —")' in block
     assert "current_context.release()" not in block
+
+
+
+def test_context_indicator_uses_prompt_budget_after_output_and_safety_reservations():
+    from arc.code.app import _context_utilization_percentage
+
+    data = {
+        "prompt_tokens": 11_135,
+        "context_window": 16_384,
+        "max_output_tokens": 4_865,
+        "safety_margin_tokens": 128,
+    }
+    assert _context_utilization_percentage(data) == 98
+    assert _context_utilization_percentage({**data, "utilization": 0.72}) == 72

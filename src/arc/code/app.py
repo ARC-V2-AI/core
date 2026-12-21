@@ -71,6 +71,27 @@ MAX_EVENT_DETAIL_CHARS = 8_000
 DEFAULT_SUBAGENT_CONTEXT = 8_192
 
 
+def _context_utilization_percentage(data: dict[str, Any]) -> int:
+    """Return prompt utilization against the actually usable context budget."""
+    reported = data.get("utilization")
+    if reported is not None:
+        try:
+            return max(0, int(round(100 * float(reported))))
+        except (TypeError, ValueError):
+            pass
+    prompt = data.get("prompt_tokens")
+    window = data.get("context_window") or data.get("configured_context_limit")
+    if prompt is None or window is None:
+        return 0
+    output = int(data.get("max_output_tokens", 0) or 0)
+    margin = int(data.get("safety_margin_tokens", 0) or 0)
+    usable = max(1, int(window) - output - margin)
+    try:
+        return max(0, int(round(100 * int(prompt) / usable)))
+    except (TypeError, ValueError, ZeroDivisionError):
+        return 0
+
+
 def _bounded_activity_value(value: Any) -> str | None:
     """Serialize and cap retained activity payloads before storing them in the UI."""
     if value is None:
@@ -1928,6 +1949,8 @@ class CodingAgentApp(App[None]):
             self.call_from_thread(self._set_stream_status, "Preparing context", "CONTEXT")
         elif event_type == "context_compaction_completed":
             self.call_from_thread(self._set_stream_status, "Context ready", "CONTEXT")
+        elif event_type == "context_compaction_fallback":
+            self.call_from_thread(self._set_stream_status, "Deterministic task checkpoint used", "WARNING")
         elif event_type == "context_compaction_failed":
             message = str(event.data.get("message") or "Context compaction failed.")
             self.call_from_thread(self._set_stream_status, message[:240], "ERROR")
@@ -2515,7 +2538,7 @@ class CodingAgentApp(App[None]):
         window = data.get("context_window")
         remaining = data.get("remaining_tokens")
         try:
-            percentage = int(round(100 * int(prompt) / int(window))) if window else 0
+            percentage = _context_utilization_percentage(data)
         except (TypeError, ValueError, ZeroDivisionError):
             percentage = 0
 
@@ -2529,7 +2552,7 @@ class CodingAgentApp(App[None]):
         indicator.remove_class("context-warning", "context-critical")
         if data.get("fits") is False or percentage >= 85:
             indicator.add_class("context-critical")
-        elif percentage >= 65 or data.get("compaction_approaching"):
+        elif percentage >= 60 or data.get("compaction_approaching"):
             indicator.add_class("context-warning")
 
     def _update_context(self, agent_name: str, data: dict[str, Any]) -> None:
@@ -2543,10 +2566,11 @@ class CodingAgentApp(App[None]):
         margin = data.get("safety_margin_tokens", 0)
         fits = data.get("fits")
         if agent_name == "MAIN":
-            percentage = float(prompt) / float(window) if prompt is not None and window else 0.0
+            percentage = _context_utilization_percentage(data) / 100.0
+            usable_budget = max(1, int(window or 1) - int(output or 0) - int(margin or 0))
             self.query_one("#token-status", Static).update(
-                f"MAIN CONTEXT   {self._fmt_int(prompt)} / {self._fmt_int(window)} tokens  ({percentage:.0%})\n"
-                f"{self._bar(prompt, window, 20)}\n"
+                f"MAIN CONTEXT   {self._fmt_int(prompt)} / {self._fmt_int(window)} tokens  ({percentage:.0%} of usable budget)\n"
+                f"{self._bar(prompt, usable_budget, 20)}\n"
                 f"{self._fmt_int(remaining)} available  ·  {self._fmt_int(output)} reserved  ·  {self._fmt_int(margin)} margin\n"
                 f"Fit  {'yes' if fits is True else 'no' if fits is False else 'not reported'}  ·  {data.get('context_overflow', '?')}"
             )
@@ -2595,10 +2619,22 @@ class CodingAgentApp(App[None]):
                 0, int(window) - usage["prompt_tokens"] - output_reserve - safety_margin
             )
         if agent_name == "MAIN":
-            percentage = usage["prompt_tokens"] / float(window) if window else 0.0
+            context.update({
+                "prompt_tokens": usage["prompt_tokens"],
+                "remaining_tokens": remaining,
+                "context_window": window,
+                "max_output_tokens": output_reserve,
+                "safety_margin_tokens": safety_margin,
+            })
+            percentage = _context_utilization_percentage(context) / 100.0
+            context["utilization"] = None
+            percentage = _context_utilization_percentage(context) / 100.0
+            context["utilization"] = percentage
+            self._update_context_indicator(context)
+            usable_budget = max(1, int(window or 1) - output_reserve - safety_margin)
             self.query_one("#token-status", Static).update(
-                f"MAIN CONTEXT   {self._fmt_int(usage['prompt_tokens'])} / {self._fmt_int(window)} tokens  ({percentage:.0%})\n"
-                f"{self._bar(usage['prompt_tokens'], window, 20)}\n"
+                f"MAIN CONTEXT   {self._fmt_int(usage['prompt_tokens'])} / {self._fmt_int(window)} tokens  ({percentage:.0%} of usable budget)\n"
+                f"{self._bar(usage['prompt_tokens'], usable_budget, 20)}\n"
                 f"{self._fmt_int(remaining)} available  ·  {self._fmt_int(output_reserve)} reserved  ·  {self._fmt_int(safety_margin)} margin"
             )
         else:

@@ -146,13 +146,22 @@ def format_capability_catalog(
         "Do not guess tool names. For a listed family that is not preloaded, call request_capability with its exact key.",
     ]
     for name, item in CAPABILITY_CATALOG.items():
-        state = "PRELOADED" if name in loaded else ("UNAVAILABLE: " + blocked[name] if name in blocked else "AVAILABLE ON REQUEST")
-        if name == "execute" and not allow_shell:
-            state = "UNAVAILABLE: Shell is disabled in the top bar."
-        elif name in {"inspect", "research"} and not share_network and name in blocked:
+        if name in loaded:
+            state = "PRELOADED"
+        elif tool_strategy != "native":
+            state = "UNAVAILABLE: switch Tool Strategy to Native tools to load this capability."
+        elif name in blocked:
             state = "UNAVAILABLE: " + blocked[name]
+        elif name == "execute" and execution_mode == "plan":
+            state = "UNAVAILABLE: Plan mode is read-only."
+        elif name == "execute" and not allow_shell:
+            state = "UNAVAILABLE: Shell is disabled in the top bar."
+        elif name in {"inspect", "research"} and not share_network:
+            state = "UNAVAILABLE: enable the Network toggle first."
         elif name == "plan_ui" and execution_mode != "plan":
             state = "PLAN MODE ONLY"
+        else:
+            state = "AVAILABLE ON REQUEST"
         lines.append(
             f"- {name} [{state}] — {item['purpose']} Tools: {item['tools']} "
             f"When: {item['when']} Gate: {item['gates']}"

@@ -362,7 +362,7 @@ Dependency policy: If a Python module or command is missing, first identify the 
 
 Process lifecycle: use start_process for long-running servers, not run_command. Before starting a server, check whether you already started one for the same port/command; ARC deduplicates managed processes and reports port conflicts. After starting, use process_status/process_output and wait_for_process with the intended port when available. If a port is already in use, do not blindly start a second server or change ports. Identify whether the existing service is the intended preview, reuse it when appropriate, or report the conflict.
 
-For local web verification: use browser_inspect and read_file on its screenshot when inspection is available. Host Playwright/Chromium is checked by ARC before activation; do not install browser packages in the sandbox. Repeat inspection only when diagnostics show a concrete issue.
+For local web verification: use browser_inspect and read_file on its screenshot when inspection is available. Host Playwright/Chromium is checked by ARC before activation. Do not try to install browser packages in the sandbox. Repeat inspection only when diagnostics show a concrete issue.
 
 Use ask_user whenever a genuine user decision, missing permission, or blocked prerequisite prevents useful progress. ask_user is always available, including Auto mode. Ask one concise, actionable question, list the specific permission or setting needed, and offer an offline/alternative path where possible. After asking, wait for the user's response; do not keep trying tools while waiting. If the user cancels or declines, continue safely with an alternative or explain exactly what remains blocked. Never claim completion when acceptance criteria have not been verified.
 
@@ -1144,7 +1144,7 @@ class CodingAgentApp(App[None]):
                     yield Static("Ready.", id="stream-status")
                     yield Static("CTX —", id="context-indicator")
                     yield Button("Context", id="context-details-toggle")
-                    yield Button("Compact", id="compact-now")
+                    yield Button("Summarize", id="compact-now")
                     yield Static("OUTPUT", id="stream-kind")
                 yield Static("", id="live-output", markup=False)
             with Vertical(id="task-hud"):
@@ -1642,8 +1642,10 @@ class CodingAgentApp(App[None]):
             "allow-shell": "shell-state",
             "share-network": "network-state",
         }
-        if switch_id in {"allow-shell", "share-network"}:
-            self._apply_permission_setting(str(switch_id), bool(event.value))
+        if switch_id == "share-network":
+            self._apply_permission_setting("share-network", bool(event.value))
+        elif switch_id == "allow-shell":
+            self._apply_permission_setting("allow-shell", bool(event.value))
         if switch_id == "show-reasoning":
             panel = self.query_one("#reasoning-panel", Collapsible)
             panel.display = bool(event.value)

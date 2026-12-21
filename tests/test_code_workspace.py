@@ -224,14 +224,17 @@ def test_context_compaction_lifecycle_events_are_visible_in_activity_feed() -> N
     assert "Preparing context" in source
 
 
-def test_tool_calls_render_once_as_expandable_cards_inside_chat() -> None:
+def test_tool_calls_render_as_non_collapsible_inline_rows_inside_chat() -> None:
     app_path = Path(__file__).parents[1] / "src" / "arc" / "code" / "app.py"
     source = app_path.read_text(encoding="utf-8")
     assert 'id="chat-scroll"' in source
     assert 'id="tool-calls-panel"' in source
     assert 'id="tool-call-feed"' in source
     assert "def _upsert_tool_call" in source
-    assert "Collapsible(" in source
+    assert 'card = Vertical(header, body, classes="tool-call-card")' in source
+    assert 'id="current-event"' in source
+    assert 'current_event.update(' in source
+    assert "Collapsible(" not in source.split("def _upsert_tool_call", 1)[1].split("def _clear_tool_call_cards", 1)[0]
     assert "TOOL REQUESTED" not in source
     assert 'f"{agent_name} · TOOL {state}' not in source
     callback = source.split("def _trace_callback", 1)[1].split("def _upsert_tool_call", 1)[0]
@@ -264,7 +267,6 @@ def test_clear_tool_call_cards_reuses_placeholder_without_remounting_it() -> Non
     class FakeApp:
         def __init__(self) -> None:
             self.feed = FakeFeed()
-            self.activity_summary = FakeWidget("tool-calls-toggle")
             self._tool_call_widgets = {"call-1": object()}
             self._tool_call_order = ["call-1"]
             self._tool_call_started_at = {"call-1": 1.0}
@@ -272,8 +274,6 @@ def test_clear_tool_call_cards_reuses_placeholder_without_remounting_it() -> Non
             self._active_tool_call_id = "call-1"
 
         def query_one(self, selector: str, _widget_type: type) -> FakeWidget | FakeFeed:
-            if selector == "#tool-calls-toggle":
-                return self.activity_summary
             assert selector == "#tool-call-feed"
             return self.feed
 
@@ -525,8 +525,11 @@ def test_arc_code_context_indicator_is_unambiguous_and_summarize_button_is_visib
     assert 'yield Button("Summarize", id="compact-now")' in source
     assert 'label = f"CTX {percentage}%"' in source
     assert 'label = f"CTX {percentage}% · {self._fmt_int(remaining)} free"' not in source
-    assert "#stream-panel { height: 3;" in source
-    assert 'self.query_one("#tool-calls-toggle", Collapsible).title = "Activity · Tool Calls"' in source
+    assert "#stream-panel { height: 4;" in source
+    assert 'id="current-event"' in source
+    assert 'yield Static("EVENT · waiting for activity", id="current-event"' in source
+    assert 'id="tool-call-heading"' in source
+    assert 'card = Vertical(header, body, classes="tool-call-card")' in source
 
 
 def test_arc_code_uses_harness_task_hud_without_tool_count_progress():

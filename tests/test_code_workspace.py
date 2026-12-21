@@ -932,3 +932,46 @@ def test_runtime_configuration_uses_shared_typed_constants():
     assert 'os.getenv("XDG_CURRENT_DESKTOP", "")' in source
     assert 'os.getenv("ARC_RUNTIME_URL"' not in source
     assert 'os.getenv("ARC_RUNTIME_N_CTX"' not in source
+
+
+def test_voice_transcription_waits_for_active_agent_turn_and_preserves_timeout_audio() -> None:
+    source = (Path(__file__).parents[1] / "src" / "arc" / "code" / "app.py").read_text(encoding="utf-8")
+    voice = source.split("def _stop_voice_recording_worker", 1)[1].split(
+        "def _insert_transcribed_text", 1
+    )[0]
+    assert "if self._busy:" in voice
+    assert "self._wait_for_agent_idle()" in voice
+    assert voice.index("self._wait_for_agent_idle()") < voice.index("self.client.audio.transcribe(")
+    assert "preserve_audio = True" in voice
+    assert "if path is not None and not preserve_audio:" in voice
+    assert "group=\"voice\"" in source
+    recorder = source.split("def _toggle_voice_recording", 1)[1].split(
+        "def _wait_for_agent_idle", 1
+    )[0]
+    assert "if self._busy" not in recorder
+
+
+def test_wait_for_agent_idle_returns_after_runtime_owner_finishes_and_times_out() -> None:
+    import threading
+    import time as time_module
+    from arc.code.app import CodingAgentApp
+
+    app = object.__new__(CodingAgentApp)
+    app._busy = True
+    thread = threading.Thread(
+        target=lambda: (time_module.sleep(0.03), setattr(app, "_busy", False)),
+        daemon=True,
+    )
+    thread.start()
+    app._wait_for_agent_idle(timeout=1.0)
+    thread.join(timeout=1.0)
+    assert app._busy is False
+
+    app._busy = True
+    try:
+        app._wait_for_agent_idle(timeout=0)
+    except TimeoutError as exc:
+        assert "recording was preserved" in str(exc)
+    else:
+        raise AssertionError("Expected bounded Runtime-idle wait to time out")
+

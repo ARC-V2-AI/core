@@ -438,7 +438,9 @@ def test_auto_sandbox_is_preflighted_and_reports_configuration() -> None:
 def test_settings_drawer_uses_supported_textual_overlay_layout():
     source = Path(__file__).parents[1] / "src" / "arc" / "code" / "app.py"
     text = source.read_text(encoding="utf-8")
-    css = text.split('CSS = """', 1)[1].split('"""', 1)[0]
+    app_start = text.index("class CodingAgentApp")
+    css_start = text.index('CSS = """', app_start)
+    css = text[css_start:].split('"""', 2)[1]
     assert "layers: default overlay" in css
     assert "position: absolute" in css
     assert "offset: 0 0" in css

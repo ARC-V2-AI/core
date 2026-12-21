@@ -932,3 +932,25 @@ def test_runtime_configuration_uses_shared_typed_constants():
     assert 'os.getenv("XDG_CURRENT_DESKTOP", "")' in source
     assert 'os.getenv("ARC_RUNTIME_URL"' not in source
     assert 'os.getenv("ARC_RUNTIME_N_CTX"' not in source
+
+
+def test_stale_early_task_phases_cannot_rewind_advanced_work() -> None:
+    from arc.code.task_progress import is_stale_task_phase
+
+    assert is_stale_task_phase("setup", "discover")
+    assert is_stale_task_phase("implement", "understand")
+    assert is_stale_task_phase("test", "discover")
+    assert is_stale_task_phase("verify", "understand")
+    assert is_stale_task_phase("finish", "discover")
+    assert not is_stale_task_phase("starting", "discover")
+    assert not is_stale_task_phase("discover", "understand")
+    # Test -> implement is a valid repair loop, not a stale callback.
+    assert not is_stale_task_phase("test", "implement")
+
+
+def test_all_task_phase_update_paths_use_stale_phase_guard() -> None:
+    source = (Path(__file__).parents[1] / "src" / "arc" / "code" / "app.py").read_text(encoding="utf-8")
+    assert "if is_stale_task_phase(self._current_task_phase, phase):" in source
+    assert "if is_stale_task_phase(self._current_task_phase, incoming_phase):" in source
+    assert "if not is_stale_task_phase(self._current_task_phase, incoming_phase):" in source
+

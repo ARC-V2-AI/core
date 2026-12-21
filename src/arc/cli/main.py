@@ -546,7 +546,8 @@ def status() -> None:
     server = response.get("server") or {}
     if server:
         console.print(
-            f"[bold cyan]ARC Core[/bold cyan]  [green]{server.get('state', 'running').upper()}[/green]  "
+            f"[bold cyan]ARC Core[/bold cyan] [dim]v{package_version('arc-v2-core')}[/dim] "
+            f"[green]{server.get('state', 'running').upper()}[/green]  "
             f"[dim]PID {server.get('pid', '—')} · Uptime {_format_duration(server.get('uptime_s'))}[/dim]"
         )
         if server.get("started_at"):

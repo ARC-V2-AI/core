@@ -200,7 +200,14 @@ class Pulse:
             )
             return {
                 "id": service.config.name,
-                "version": service.config.version or "unknown",
+                "version": (
+                    service.config.version
+                    or (
+                        self._runtime.installed_version(service.config.package)
+                        if service.config.package else None
+                    )
+                    or "unknown"
+                ),
                 "state": service.state.value,
                 "pid": service.pid,
                 "running": running,

@@ -120,10 +120,14 @@ def _record_matches(
     *,
     level: str | None,
     since: datetime | None,
+    service: str | None = None,
+    shared_file: bool = False,
 ) -> bool:
     if level is not None and _LEVELS.get(record.level, 20) < _LEVELS[level]:
         return False
     if since is not None and record.timestamp < since:
+        return False
+    if service and shared_file and service.casefold() not in record.logger.casefold():
         return False
     return True
 
@@ -138,7 +142,13 @@ def _tail(paths: list[Path], count: int, level: str | None, since: datetime | No
     found: list[tuple[Path, LogRecord]] = []
     for path in paths:
         for record in _read_records(path):
-            if _record_matches(record, level=level, since=since):
+            if _record_matches(
+                record,
+                level=level,
+                since=since,
+                service=service,
+                shared_file=path.name == "arc.log" and path.parent.name == "workspace",
+            ):
                 found.append((path, record))
     found.sort(key=lambda item: (item[1].timestamp, str(item[0])))
     return found[-count:] if count else []
@@ -193,6 +203,8 @@ def _follow(
                         LogRecord(timestamp, record_level, _logger, [line]),
                         level=level,
                         since=since,
+                        service=service,
+                        shared_file=path.name == "arc.log" and path.parent.name == "workspace",
                     )
                 if cursor.accepted:
                     style = _STYLES.get(header[1] if header else "", "")

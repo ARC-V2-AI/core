@@ -199,7 +199,7 @@ def _start_core(console: Console, *, yes: bool) -> dict[str, Any]:
                 stdout=logfile,
                 stderr=subprocess.STDOUT,
                 cwd=Path.cwd(),
-                env={**os.environ, "PYTHONUNBUFFERED": "1", "LOG_CONSOLE": "false"},
+                env={**os.environ, "PYTHONUNBUFFERED": "1", "LOG_CONSOLE": "false", "LOG_FILE": str(CORE_LOG_PATH)},
                 start_new_session=True,
                 close_fds=True,
             )

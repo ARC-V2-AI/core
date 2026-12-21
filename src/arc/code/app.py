@@ -624,6 +624,10 @@ class CodingAgentApp(App[None]):
     .tool-call-card { height: auto; max-height: 14; margin-bottom: 1; border: round #31445d; }
     .tool-call-detail { height: auto; max-height: 10; overflow-y: auto; padding: 0 1; color: #aebccd; }
     #stream-panel { height: 3; min-height: 3; max-height: 3; border: none; padding: 0 1; background: transparent; }
+    #task-hud { height: 1; min-height: 1; padding: 0 1; background: transparent; }
+    #task-hud-goal { width: 1fr; height: 1; color: #9fb3cc; }
+    #task-hud-stage { width: 24; height: 1; color: #7dd3fc; text-style: bold; content-align: right middle; }
+
     #stream-header { height: 3; min-height: 3; align-vertical: middle; }
     #stream-marker { width: 2; color: #64748b; }
     #stream-status { width: 1fr; color: #9fb3cc; }
@@ -688,6 +692,11 @@ class CodingAgentApp(App[None]):
         self._last_context: dict[str, Any] = {}
         self._active_subagent = False
         self._current_settings: dict[str, Any] = {}
+        self._capability_groups: dict[str, list[str]] = {}
+        self._base_tool_names: list[str] = []
+        self._active_capabilities: set[str] = set()
+        self._browser_preflight_cache: tuple[bool, str | None] | None = None
+        self._current_task_goal = ""
         self._current_tool_agent = "MAIN"
         self._plan_mode = False
         self._work_only = False
@@ -754,6 +763,9 @@ class CodingAgentApp(App[None]):
                     yield Button("Summarize", id="compact-now")
                     yield Static("OUTPUT", id="stream-kind")
                 yield Static("", id="live-output", markup=False)
+            with Horizontal(id="task-hud"):
+                yield Static("No active task", id="task-hud-goal")
+                yield Static("READY", id="task-hud-stage")
             # Technical panels remain mounted for diagnostics and compatibility,
             # but stay out of the default coding transcript.
             with Collapsible(title="Model reasoning", id="reasoning-panel", collapsed=True):

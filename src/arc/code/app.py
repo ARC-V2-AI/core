@@ -391,6 +391,7 @@ class CodingAgentApp(App[None]):
         Binding("f6", "clear_history", "New session", show=True, priority=True),
         Binding("ctrl+l", "clear_history", "New session", show=False, priority=True),
         Binding("f5", "refresh_runtime", "Refresh runtime", show=False, priority=True),
+        Binding("escape", "close_settings", "Close settings", show=False),
         Binding("ctrl+q", "quit", "Quit", show=True, priority=True),
     ]
     CSS = """
@@ -403,9 +404,11 @@ class CodingAgentApp(App[None]):
     #settings-button { width: 12; margin-right: 1; }
     #stop { display: none; min-width: 12; }
     #side-pane { display: none; }
-    #settings-overlay-host { display: none; position: absolute; offset: 0 0; width: 100%; height: 100%; layer: overlay; align: right top; }
-    #settings-drawer { width: 64; height: auto; max-height: 82%; overflow-y: auto; border: round #334155; padding: 1 2; background: #101827; }
-    #settings-title { text-style: bold; color: #e2e8f0; margin-bottom: 1; }
+    #settings-overlay-host { display: none; position: absolute; offset: 0 0; width: 100%; height: 100%; layer: overlay; align: center middle; background: #0b1020 78%; }
+    #settings-drawer { width: 76; max-width: 90%; height: auto; max-height: 86%; overflow-y: auto; border: thick #334155; padding: 1 2; background: #101827; }
+    #settings-header { height: 3; min-height: 3; align-vertical: middle; margin-bottom: 1; }
+    #settings-title { width: 1fr; text-style: bold; color: #e2e8f0; content-align: left middle; }
+    #settings-close { min-width: 12; height: 3; }
     #settings-model-heading, #settings-reasoning-heading, #settings-voice-heading { color: #7dd3fc; text-style: bold; margin-top: 1; }
     #settings-drawer Static { height: auto; color: #9badc3; }
     #settings-drawer Input, #settings-drawer Select { width: 1fr; margin-bottom: 1; }
@@ -586,7 +589,9 @@ class CodingAgentApp(App[None]):
                     yield Static("No context handoff has occurred.", id="subagent-context-details", markup=False)
         with Vertical(id="settings-overlay-host"):
             with Vertical(id="settings-drawer"):
-                yield Static("ADVANCED SETTINGS", id="settings-title")
+                with Horizontal(id="settings-header"):
+                    yield Static("ADVANCED SETTINGS", id="settings-title")
+                    yield Button("Close  ×", id="settings-close")
                 yield Static("TASK MODE", id="settings-task-heading")
                 yield Static("TASK", id="prompt-mode-label")
                 yield Static("Auto mode", id="execution-mode-description")
@@ -3244,12 +3249,22 @@ class CodingAgentApp(App[None]):
         self.query_one("#stop", Button).disabled = True
         self._set_stream_status("Stopping agent · closing the active request", "CANCELLED")
 
+    def action_close_settings(self) -> None:
+        pane = self.query_one("#settings-overlay-host", Vertical)
+        if not pane.display:
+            return
+        pane.display = False
+        self.query_one("#settings-button", Button).label = "Settings"
+        self.query_one("#settings-button", Button).focus()
+
     def action_toggle_settings(self) -> None:
         pane = self.query_one("#settings-overlay-host", Vertical)
-        pane.display = not pane.display
-        self.query_one("#settings-button", Button).label = "Close settings" if pane.display else "Settings"
         if pane.display:
-            self.query_one("#approval-mode", Select).focus()
+            self.action_close_settings()
+            return
+        pane.display = True
+        self.query_one("#settings-button", Button).label = "Close settings"
+        self.query_one("#approval-mode", Select).focus()
 
     def action_clear_history(self) -> None:
         if self._busy:
@@ -3272,6 +3287,8 @@ class CodingAgentApp(App[None]):
             self.push_screen(AttachmentScreen(), callback=self._on_attachment_selected)
         elif event.button.id == "settings-button":
             self.action_toggle_settings()
+        elif event.button.id == "settings-close":
+            self.action_close_settings()
         elif event.button.id == "stop":
             self.action_cancel_task()
         elif event.button.id == "record-voice":

@@ -444,8 +444,13 @@ def test_settings_drawer_uses_supported_textual_overlay_layout():
     assert "layers: default overlay" in css
     assert "position: absolute" in css
     assert "offset: 0 0" in css
-    assert "align: right top" in css
+    assert "align: center middle" in css
+    assert "background: #0b1020 78%" in css
     assert "#settings-overlay-host" in css
+    assert 'id="settings-close"' in text
+    assert 'Button("Close  ×", id="settings-close")' in text
+    assert 'Binding("escape", "close_settings"' in text
+    assert "def action_close_settings(self)" in text
     declarations = [line.strip() for line in css.splitlines()]
     assert not any(line.startswith("top:") for line in declarations)
     assert not any(line.startswith("right:") for line in declarations)

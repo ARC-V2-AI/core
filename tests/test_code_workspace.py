@@ -543,6 +543,9 @@ def test_arc_code_starts_with_minimal_context_and_stages_capabilities():
     assert '"execute": [' in block
     assert '"inspect": [' in block
     assert '"ask_user": ["ask_user"]' in block
+    assert '"memory": ["project_memory"]' in block
+    assert 'def project_memory(' in source
+    assert 'memory=False' in block
     assert 'def request_capability(' in source
     assert 'def _reset_tool_capabilities(' in source
     assert 'registry = getattr(agent, "available_tools", agent.tools)' in source

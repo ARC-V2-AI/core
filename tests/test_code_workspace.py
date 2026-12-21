@@ -1002,3 +1002,34 @@ def test_subagent_panel_is_visible_inline_during_and_after_delegation() -> None:
     assert 'id="subagent-preview"' in chat
     assert 'id="subagent-context-panel"' in chat
 
+
+
+def test_terminal_ui_layout_keeps_chat_flexible_and_chrome_compact() -> None:
+    source = (Path(__file__).parents[1] / "src" / "arc" / "code" / "app.py").read_text(encoding="utf-8")
+    app_start = source.index("class CodingAgentApp")
+    css = source[source.index('CSS = """', app_start):].split('"""', 2)[1]
+    # The transcript must remain the flexible, scrollable center of the UI.
+    assert "#chat-scroll { height: 1fr; overflow-y: auto; }" in css
+    assert "#conversation { height: 1fr; min-height: 8;" in css
+    # Fixed chrome is deliberately compact, leaving room even in small terminal heights.
+    assert "#topbar { height: 3; min-height: 3;" in css
+    assert "#stream-panel { height: 2; min-height: 2; max-height: 2;" in css
+    assert "#task-hud { height: 3; min-height: 3; max-height: 3;" in css
+    assert "#composer { height: auto; min-height: 6; max-height: 11;" in css
+    assert "#prompt { height: 4; min-height: 3;" in css
+    assert "#tool-calls-panel { height: auto; min-height: 1; max-height: 5;" in css
+    assert "#context-indicator { width: auto; min-width: 16; max-width: 30;" in css
+
+
+def test_terminal_ui_has_unique_widget_ids_and_settings_can_shrink() -> None:
+    import re
+    source = (Path(__file__).parents[1] / "src" / "arc" / "code" / "app.py").read_text(encoding="utf-8")
+    ids = re.findall(r'id="([^"]+)"', source[source.index("class CodingAgentApp"):])
+    assert len(ids) == len(set(ids)), "duplicate Textual widget IDs make query_one/event routing ambiguous"
+    app_start = source.index("class CodingAgentApp")
+    css = source[source.index('CSS = """', app_start):].split('"""', 2)[1]
+    assert "#settings-drawer { width: 92; min-width: 0; max-width: 94%;" in css
+    assert "#settings-drawer Input, #settings-drawer Select { width: 1fr; min-width: 0;" in css
+    assert "#subagent-panel { display: none; height: auto; max-height: 12; min-height: 0;" in css
+    assert "#subagent-preview { height: auto; max-height: 5; min-height: 1;" in css
+

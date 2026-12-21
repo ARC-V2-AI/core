@@ -653,6 +653,7 @@ def test_capability_catalog_is_visible_and_website_tasks_preload_execute_and_ins
     for family in ("execute", "inspect", "git", "ask_user", "delegate", "research", "memory", "plan_ui"):
         assert f"- {family} [" in prompt
     assert "start_process" in prompt
+    assert "wait_for_process" in prompt
     assert "browser_inspect" in prompt
     assert "Do not wait for the user to explicitly say" not in prompt
 

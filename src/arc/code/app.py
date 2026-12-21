@@ -894,6 +894,7 @@ class AttachmentScreen(ModalScreen[str | None]):
 class CodingAgentApp(App[None]):
     TITLE = "ARC Code"
     SUB_TITLE = "Local coding agent"
+    HORIZONTAL_BREAKPOINTS = [(0, "-normal"), (100, "-wide"), (140, "-very-wide")]
     BINDINGS = [
         Binding("f2", "send_prompt", "Send", show=False, priority=True),
         Binding("ctrl+enter", "send_prompt", "Send", show=True, priority=True),
@@ -966,13 +967,13 @@ class CodingAgentApp(App[None]):
     #shell-label, #network-label { margin-left: 1; }
     #allow-shell, #share-network { width: 6; height: 3; min-height: 3; }
     #context-details-value { height: auto; max-height: 5; color: #94a3b8; padding: 0 1; }
-    @media (max-width: 110) {
+    Screen.-wide {
         #execution-mode { width: 17; min-width: 15; }
         #tool-strategy { width: 15; min-width: 13; }
         #shell-label, #network-label { display: none; }
         #allow-shell, #share-network { width: 5; min-width: 5; }
     }
-    @media (max-width: 88) {
+    Screen.-normal {
         #project-label { display: none; }
         #settings-button { width: 10; min-width: 10; }
         #execution-mode { width: 15; min-width: 13; }

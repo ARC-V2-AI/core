@@ -795,12 +795,14 @@ def test_file_paste_extraction_supports_local_uri_and_absolute_paths(tmp_path: P
 def test_arc_code_preloads_capabilities_before_context_preflight_and_hides_context_inspector():
     source = (Path(__file__).parents[1] / "src" / "arc" / "code" / "app.py").read_text(encoding="utf-8")
     worker = source.split("def _run_prompt_worker", 1)[1].split("def _attach_file_worker", 1)[0]
+    assert "begin_task(prompt)" in worker
     assert "self._preflight_capabilities(prompt, settings)" in worker
     assert "self._capability_map_prompt(settings, preloaded, unavailable)" in worker
     assert "task_prompt = capability_map" in worker
     assert 'self._inspect_context("MAIN", self.main_agent, task_prompt, settings)' in worker
-    assert "#context-details-panel { display: none;" in source
+    assert "#context-details-panel { display: none;" not in source
     assert 'yield Button("Context", id="context-details-toggle")' in source
+    assert '"Fit  "' in source
     assert "#context-details-toggle, #context-details-panel { display: none; }" not in source
 
 
@@ -853,3 +855,56 @@ def test_topbar_controls_have_readable_height_and_compact_responsive_layout():
     assert "Screen.-normal {" in source
     assert "@media (max-width:" not in source
     assert "#allow-shell, #share-network { width: auto; min-width: 7; height: auto; min-height: 3;" in source
+
+
+
+def test_task_phase_mapping_and_capability_status_are_compact_and_deterministic():
+    from arc.code.task_progress import format_capability_status, format_task_phase, phase_for_tool
+
+    assert phase_for_tool("run_command", {"command": "pip install requests"}) == "setup"
+    assert phase_for_tool("run_command", {"command": "pytest -q"}) == "test"
+    assert phase_for_tool("browser_inspect", {}) == "verify"
+    assert format_task_phase("implement") == "IMPLEMENT"
+    status = format_capability_status(
+        base_tools=["read_file", "edit_file"],
+        active_tools=["read_file", "edit_file", "run_command", "browser_inspect"],
+        active_capabilities=["execute", "inspect"],
+        blocked={"research": "network disabled"},
+    )
+    assert "ALLOWED NOW" in status
+    assert "read_file" in status and "browser_inspect" in status
+    assert "loaded: execute, inspect" in status
+    assert "research (network disabled)" in status
+    assert len(status.splitlines()) == 2
+
+
+def test_ask_user_is_always_in_the_minimal_surface_and_auto_instructions():
+    source = (Path(__file__).parents[1] / "src" / "arc" / "code" / "app.py").read_text(encoding="utf-8")
+    main_start = source.index('MAIN_INSTRUCTIONS = """')
+    main_end = source.index('\n"""', main_start)
+    instructions = source[main_start:main_end]
+    worker = source.split("def _run_prompt_worker", 1)[1].split("def _attach_file_worker", 1)[0]
+    assert '"request_capability", "ask_user"' in source
+    assert "ask_user is always available, including Auto mode" in instructions
+    assert "never loop on unavailable capabilities or failed dependency installs" in instructions
+    assert "begin_task(prompt)" in worker
+
+
+def test_sandbox_package_controls_are_explicit_and_confirmation_protected():
+    source = (Path(__file__).parents[1] / "src" / "arc" / "code" / "app.py").read_text(encoding="utf-8")
+    assert 'id="sandbox-clear-cache"' in source
+    assert 'id="sandbox-reset-packages"' in source
+    assert "clear_package_cache()" in source
+    assert "clear_package_environment()" in source
+    assert 'self.push_screen(\n                ApprovalScreen(' in source
+    assert "Wait until the current task finishes before resetting Python packages." in source
+
+
+def test_core_marks_task_finished_only_after_a_nonempty_successful_result():
+    source = (Path(__file__).parents[1] / "src" / "arc" / "code" / "app.py").read_text(encoding="utf-8")
+    end = source.split("def _end_turn", 1)[1].split("def _set_agent_state", 1)[0]
+    assert 'active["status"] = "completed"' in end
+    assert 'active["phase"] = "finish"' in end
+    assert 'elif cancelled:' in end
+    assert 'active["status"] = "paused"' in end
+    assert 'active["status"] = "blocked"' in end

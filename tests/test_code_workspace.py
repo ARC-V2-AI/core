@@ -530,8 +530,4 @@ def test_arc_code_has_sparse_progress_updates():
 def test_context_indicator_uses_textual_compatible_static_constructor():
     app_path = Path(__file__).parents[1] / "src" / "arc" / "code" / "app.py"
     source = app_path.read_text(encoding="utf-8")
-    block = source.split('yield Static(\n                        "CTX —"', 1)[1].split(
-        'yield Button("Summarize"', 1
-    )[0]
-    assert "tooltip=" not in block
     assert 'yield Static("CTX —", id="context-indicator")' in source

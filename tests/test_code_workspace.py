@@ -494,3 +494,34 @@ def test_context_indicator_uses_prompt_budget_after_output_and_safety_reservatio
     }
     assert _context_utilization_percentage(data) == 98
     assert _context_utilization_percentage({**data, "utilization": 0.72}) == 72
+
+
+
+def test_arc_code_exposes_file_paste_preview_and_browser_inspection():
+    app_path = Path(__file__).parents[1] / "src" / "arc" / "code" / "app.py"
+    source = app_path.read_text(encoding="utf-8")
+    assert "def on_paste(self, event: Paste)" in source
+    assert "Included in model prompt" in source
+    assert "Opened by read_file tool" in source
+    assert 'id="attachment-preview"' in source
+    assert "def browser_inspect(" in source
+    assert '"console_errors"' in source
+    assert '"page_errors"' in source
+    assert '"failed_requests"' in source
+
+
+def test_arc_code_context_indicator_is_unambiguous_and_summarize_button_is_visible():
+    app_path = Path(__file__).parents[1] / "src" / "arc" / "code" / "app.py"
+    source = app_path.read_text(encoding="utf-8")
+    assert 'yield Button("Summarize", id="compact-now")' in source
+    assert 'label = f"CTX {percentage}%"' in source
+    assert 'label = f"CTX {percentage}% · {self._fmt_int(remaining)} free"' not in source
+    assert "#stream-panel { height: 3;" in source
+    assert 'self.query_one("#tool-calls-toggle", Collapsible).title = "Activity · Tool Calls"' in source
+
+
+def test_arc_code_has_sparse_progress_updates():
+    app_path = Path(__file__).parents[1] / "src" / "arc" / "code" / "app.py"
+    source = app_path.read_text(encoding="utf-8")
+    assert "def _maybe_progress_update(" in source
+    assert "self._progress_successful_calls < 5" in source

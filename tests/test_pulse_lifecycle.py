@@ -42,3 +42,37 @@ def test_shutdown_is_idempotent(monkeypatch, tmp_path):
         assert "ARC_COMMUNICATION_SOCKET" not in os.environ
 
     asyncio.run(run())
+
+
+
+def test_control_client_disconnect_during_response_is_not_a_pulse_error():
+    import json
+
+    class _Reader:
+        async def readline(self):
+            return json.dumps({"command": "status"}).encode() + b"\n"
+
+    class _Writer:
+        def __init__(self):
+            self.closed = False
+
+        def write(self, data):
+            return None
+
+        async def drain(self):
+            raise ConnectionResetError("client went away")
+
+        def close(self):
+            self.closed = True
+
+        async def wait_closed(self):
+            raise BrokenPipeError("socket already closed")
+
+    async def run():
+        pulse = Pulse.__new__(Pulse)
+        pulse._status_response = AsyncMock(return_value={"ok": True})
+        writer = _Writer()
+        await pulse._handle_control_client(_Reader(), writer)
+        assert writer.closed
+
+    asyncio.run(run())

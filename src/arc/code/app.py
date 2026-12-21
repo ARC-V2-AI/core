@@ -1569,13 +1569,17 @@ class CodingAgentApp(App[None]):
         settings = settings or self._settings()
         tools = self._workspace_tools() + [self._delegate_tool()]
         self._capability_groups = {
-            "execute": ["run_command", "start_process", "process_status", "process_output", "stop_process"],
+            "execute": [
+                "run_command", "start_process", "process_status", "process_output",
+                "stop_process", "wait_for_process",
+            ],
             "inspect": ["browser_inspect"],
             "git": ["git_status", "git_diff"],
             "ask_user": ["ask_user"],
             "delegate": ["delegate_to_subagent"],
             "research": ["web_search"],
             "memory": ["project_memory"],
+            "plan_ui": ["show_plan_ui"],
         }
         self._base_tool_names = [
             "list_files", "read_file", "search_text", "write_file", "edit_file",
@@ -1677,6 +1681,100 @@ class CodingAgentApp(App[None]):
             self.main_agent.set_available_tools(base)
         finally:
             self._active_capabilities.clear()
+
+    def _capability_unavailable_reason(
+        self, capability: str, settings: dict[str, Any] | None = None
+    ) -> str | None:
+        """Return the concrete gate preventing a capability from being loaded."""
+        selected = settings or self._current_settings
+        mode = str(selected.get("execution_mode", "work"))
+        strategy = str(selected.get("tool_strategy", "native"))
+        if strategy == "programmatic":
+            return "Capability activation requires Native tools. Select Native tools in the top bar."
+        if capability == "execute":
+            if mode == "plan":
+                return "Execution is disabled in Plan mode."
+            if not bool(selected.get("allow_shell", False)):
+                return "Shell is disabled in the top bar."
+        elif capability == "inspect":
+            if not bool(selected.get("share_network", False)):
+                return "Browser inspection requires the Network toggle because the host browser must reach the sandbox preview."
+            available, reason = self._browser_support()
+            if not available:
+                return reason or "Host Playwright/Chromium is unavailable."
+        elif capability == "research":
+            if not bool(selected.get("share_network", False)):
+                return "Research requires the Network toggle."
+        elif capability == "memory":
+            try:
+                assert self.client is not None
+                self.client.memory.health()
+            except Exception as exc:
+                return f"ARC Memory is unavailable: {type(exc).__name__}: {str(exc)[:180]}"
+        elif capability == "plan_ui":
+            if mode != "plan":
+                return "Rich Context UI is restricted to Plan mode."
+        return None
+
+    def _activate_capability(self, capability: str) -> dict[str, Any]:
+        """Validate and expose one capability family, with one shared gate path."""
+        group = self._capability_groups.get(capability, [])
+        if not group:
+            return {"ok": False, "available": False, "message": f"Unknown or empty capability: {capability}"}
+        if capability in self._active_capabilities:
+            return {"ok": True, "capability": capability, "enabled_tools": group, "already_enabled": True}
+        reason = self._capability_unavailable_reason(capability)
+        if reason:
+            return {
+                "ok": False, "available": False, "capability": capability,
+                "message": reason,
+                "next_step": "Do not retry until the listed prerequisite is satisfied.",
+            }
+        try:
+            self.main_agent.enable_tools(group)
+        except Exception as exc:
+            return {
+                "ok": False, "available": False, "capability": capability,
+                "message": f"Capability activation failed: {type(exc).__name__}: {str(exc)[:240]}",
+            }
+        self._active_capabilities.add(capability)
+        return {
+            "ok": True, "capability": capability, "enabled_tools": group,
+            "message": f"Capability {capability} is enabled for this task phase.",
+        }
+
+    def _preflight_capabilities(
+        self, prompt: str, settings: dict[str, Any]
+    ) -> tuple[list[str], dict[str, str]]:
+        """Load likely capability families before the model's first reasoning pass."""
+        candidates = infer_initial_capabilities(
+            prompt,
+            execution_mode=str(settings.get("execution_mode", "work")),
+            tool_strategy=str(settings.get("tool_strategy", "native")),
+            allow_shell=bool(settings.get("allow_shell", False)),
+            share_network=bool(settings.get("share_network", False)),
+        )
+        preloaded: list[str] = []
+        unavailable: dict[str, str] = {}
+        for capability in candidates:
+            result = self._activate_capability(capability)
+            if result.get("ok"):
+                preloaded.append(capability)
+            else:
+                unavailable[capability] = str(result.get("message") or "Not available this turn.")
+        return preloaded, unavailable
+
+    def _capability_map_prompt(
+        self, settings: dict[str, Any], preloaded: list[str], unavailable: dict[str, str]
+    ) -> str:
+        return format_capability_catalog(
+            execution_mode=str(settings.get("execution_mode", "work")),
+            tool_strategy=str(settings.get("tool_strategy", "native")),
+            allow_shell=bool(settings.get("allow_shell", False)),
+            share_network=bool(settings.get("share_network", False)),
+            preloaded=preloaded,
+            unavailable=unavailable,
+        )
 
     def _set_task_hud_stage(self, stage: str) -> None:
         try:
@@ -2164,7 +2262,7 @@ class CodingAgentApp(App[None]):
 
         @tool
         def start_process(command: str, cwd: str = ".") -> dict[str, Any]:
-            """Start a long-running process inside the Work-only Linux sandbox and return its process ID."""
+            """Start a long-running sandbox process. Reuses ARC-managed servers by port/command and rejects known host-port conflicts."""
             if getattr(self, "_plan_mode", False):
                 return {"ok": False, "denied": True, "message": "Plan mode is read-only."}
             if str(self._current_settings.get("execution_mode", "build")) != "work":
@@ -2175,19 +2273,74 @@ class CodingAgentApp(App[None]):
                 raise ValueError("Command must contain 1–3000 characters")
             try:
                 sandbox = self._get_workspace_sandbox()
-                cwd = cwd or "."
-                if cwd == "/workspace":
-                    cwd = "."
-                elif cwd.startswith("/workspace/"):
-                    cwd = cwd[len("/workspace/"):]
-                process = sandbox.start_process(command, cwd=cwd)
-                return {
-                    "ok": True,
-                    "sandbox": "bubblewrap",
+                normalized_cwd = cwd or "."
+                if normalized_cwd == "/workspace":
+                    normalized_cwd = "."
+                elif normalized_cwd.startswith("/workspace/"):
+                    normalized_cwd = normalized_cwd[len("/workspace/"):]
+                key = _process_dedupe_key(command, normalized_cwd)
+
+                # If this ARC session already owns a process for the same listener
+                # port (or exact command/cwd), return it instead of launching a twin.
+                existing = self._managed_processes.get(key)
+                if existing:
+                    try:
+                        status = sandbox.process_status(str(existing["process_id"]))
+                    except Exception:
+                        status = {"running": False}
+                    if status.get("running"):
+                        return {
+                            "ok": True, "already_running": True, "ready": False,
+                            "sandbox": "bubblewrap", **status,
+                            "message": (
+                                "ARC already manages a process for this port/command. "
+                                "Reuse its existing URL and inspect process_output; do not start another copy."
+                            ),
+                        }
+                    self._managed_processes.pop(key, None)
+
+                port = _extract_listening_port(command)
+                if port and bool(self._current_settings.get("share_network", False)):
+                    # The sandbox shares the host network in this mode. A host-side
+                    # loopback probe prevents a second server from blindly binding
+                    # an already occupied port; it does not execute a host command.
+                    try:
+                        with socket.create_connection(("127.0.0.1", port), timeout=0.15):
+                            return {
+                                "ok": False, "port_in_use": True, "port": port,
+                                "message": (
+                                    f"Port {port} already accepts connections on the shared host network. "
+                                    "Identify whether that is the intended preview and reuse it if so. "
+                                    "Do not start a duplicate server or change ports blindly."
+                                ),
+                            }
+                    except OSError:
+                        pass
+
+                process = sandbox.start_process(command, cwd=normalized_cwd)
+                self._managed_processes[key] = {
                     "process_id": process.process_id,
                     "pid": process.pid,
                     "command": process.command,
-                    "started_at": process.started_at,
+                    "port": port,
+                }
+                status = sandbox.process_status(process.process_id)
+                if not status.get("running"):
+                    stdout, stderr = sandbox.process_output(process.process_id)
+                    self._managed_processes.pop(key, None)
+                    return {
+                        "ok": False, "started": False, "sandbox": "bubblewrap",
+                        "process_id": process.process_id, "pid": process.pid,
+                        "exit_code": status.get("returncode"),
+                        "stdout": stdout[-MAX_TOOL_OUTPUT:], "stderr": stderr[-MAX_TOOL_OUTPUT:],
+                        "message": "The process exited immediately. Inspect the error before trying another start.",
+                    }
+                return {
+                    "ok": True, "sandbox": "bubblewrap",
+                    "process_id": process.process_id, "pid": process.pid,
+                    "command": process.command, "started_at": process.started_at,
+                    "port": port, "running": True, "readiness_confirmed": False,
+                    "message": "Process started. Use wait_for_process with its port, then inspect output if readiness is not confirmed.",
                 }
             except Exception as exc:
                 return {"ok": False, "sandbox": "bubblewrap", "error": type(exc).__name__, "message": str(exc)}
@@ -2196,7 +2349,12 @@ class CodingAgentApp(App[None]):
         def process_status(process_id: str) -> dict[str, Any]:
             """Check whether a previously started sandbox process is still running."""
             try:
-                return {"ok": True, **self._get_workspace_sandbox().process_status(process_id)}
+                status = self._get_workspace_sandbox().process_status(process_id)
+                if not status.get("running"):
+                    for key, item in list(self._managed_processes.items()):
+                        if item.get("process_id") == process_id:
+                            self._managed_processes.pop(key, None)
+                return {"ok": True, **status}
             except Exception as exc:
                 return {"ok": False, "error": type(exc).__name__, "message": str(exc)}
 
@@ -2217,9 +2375,59 @@ class CodingAgentApp(App[None]):
         def stop_process(process_id: str) -> dict[str, Any]:
             """Stop a running sandbox process and return its final status."""
             try:
-                return {"ok": True, **self._get_workspace_sandbox().stop_process(process_id)}
+                result = self._get_workspace_sandbox().stop_process(process_id)
+                for key, item in list(self._managed_processes.items()):
+                    if item.get("process_id") == process_id:
+                        self._managed_processes.pop(key, None)
+                return {"ok": True, **result}
             except Exception as exc:
                 return {"ok": False, "error": type(exc).__name__, "message": str(exc)}
+
+        @tool
+        def wait_for_process(
+            process_id: str, ready_port: int | None = None, timeout_seconds: int = 15
+        ) -> dict[str, Any]:
+            """Wait briefly for a sandbox process to stay alive and, when shared, for a local TCP port to accept connections."""
+            timeout = max(1, min(int(timeout_seconds), 30))
+            if ready_port is not None and not 1 <= int(ready_port) <= 65535:
+                raise ValueError("ready_port must be between 1 and 65535")
+            share_network = bool(self._current_settings.get("share_network", False))
+            if ready_port is not None and not share_network:
+                return {
+                    "ok": False, "ready": False,
+                    "message": "The Network toggle is off, so ARC cannot probe the host-visible preview port. Check process_status/output or enable Network before browser inspection.",
+                }
+            deadline = time.monotonic() + timeout
+            last_status: dict[str, Any] = {}
+            while time.monotonic() < deadline:
+                last_status = self._get_workspace_sandbox().process_status(process_id)
+                if not last_status.get("running"):
+                    stdout, stderr = self._get_workspace_sandbox().process_output(process_id)
+                    return {
+                        "ok": False, "ready": False, **last_status,
+                        "stdout": stdout[-MAX_TOOL_OUTPUT:], "stderr": stderr[-MAX_TOOL_OUTPUT:],
+                        "message": "The process exited before becoming ready. Inspect stderr before restarting it.",
+                    }
+                if ready_port is not None:
+                    try:
+                        with socket.create_connection(("127.0.0.1", int(ready_port)), timeout=0.2):
+                            return {
+                                "ok": True, "ready": True, **last_status,
+                                "port": int(ready_port),
+                                "message": "The process is running and its TCP port accepts connections.",
+                            }
+                    except OSError:
+                        pass
+                elif time.monotonic() >= deadline - timeout + min(1.0, timeout):
+                    return {
+                        "ok": True, "ready": False, **last_status,
+                        "message": "The process is still running, but no readiness endpoint was supplied. Provide ready_port to verify the server.",
+                    }
+                time.sleep(0.25)
+            return {
+                "ok": True, "ready": False, **last_status,
+                "message": "The process is still running, but the readiness port did not accept connections before the timeout. Inspect process_output; do not start a duplicate process.",
+            }
 
         @tool
         def git_status() -> dict[str, Any]:
@@ -2334,65 +2542,62 @@ class CodingAgentApp(App[None]):
             return {"ok": True, "answers": answer}
 
         @tool
+        def ask_user(spec: dict[str, Any]) -> dict[str, Any]:
+            """Ask the user one concise blocking question using a small typed form."""
+            future: Future[dict[str, Any] | None] = Future()
+            screen = UserQuestionScreen(spec)
+
+            def complete(answer: dict[str, Any] | None) -> None:
+                if not future.done():
+                    future.set_result(answer)
+
+            def present() -> None:
+                self._set_stream_status("Waiting for your input", "USER")
+                self.push_screen(screen, callback=complete)
+
+            self.call_from_thread(present)
+            answer = future.result()
+            if answer is None:
+                return {"ok": False, "cancelled": True, "message": "The user cancelled this question."}
+            return {"ok": True, "answers": answer}
+
+        @tool
+        def show_plan_ui(spec: dict[str, Any]) -> dict[str, Any]:
+            """Render a read-only table, chart, checklist, note or diagram in Plan mode only."""
+            if not self._plan_mode:
+                return {"ok": False, "denied": True, "message": "Rich Context UI is available only in Plan mode."}
+            normalized = normalize_plan_ui_spec(spec)
+            future: Future[None] = Future()
+
+            def complete(_answer: None) -> None:
+                if not future.done():
+                    future.set_result(None)
+
+            def present() -> None:
+                self._set_stream_status("Showing plan visualization", "PLAN")
+                self.push_screen(PlanUIScreen(normalized), callback=complete)
+
+            self.call_from_thread(present)
+            future.result()
+            return {"ok": True, "blocks_rendered": len(normalized["blocks"])}
+
+        @tool
         def request_capability(
-            capability: Literal["execute", "inspect", "git", "ask_user", "delegate", "research", "memory"]
+            capability: Literal["execute", "inspect", "git", "ask_user", "delegate", "research", "memory", "plan_ui"]
         ) -> dict[str, Any]:
-            """Ask ARC to expose one capability for the current task phase. Available groups: execute, inspect, git, ask_user, delegate, research, memory."""
-            group = self._capability_groups.get(capability, [])
-            if not group:
-                return {"ok": False, "message": f"Unknown or empty capability group: {capability}"}
-            if capability == "execute" and self._plan_mode:
-                return {"ok": False, "available": False, "message": "Execution is disabled in Plan mode. Stay read-only or ask the user to switch modes."}
-            if capability == "research" and not bool(self._current_settings.get("share_network", False)):
-                return {"ok": False, "available": False, "message": "Research requires the Network toggle to be enabled. Do not retry network tools while it is disabled."}
-            if capability == "inspect":
-                if not bool(self._current_settings.get("share_network", False)):
-                    return {
-                        "ok": False, "available": False, "capability": capability,
-                        "message": "Host browser inspection needs the Network toggle because the dev server runs inside an isolated sandbox.",
-                        "next_step": "Ask the user to enable the Network toggle before starting a local preview. Do not retry browser inspection while it is disabled.",
-                    }
-                available, reason = self._browser_support()
-                if not available:
-                    return {
-                        "ok": False, "available": False, "capability": capability,
-                        "message": reason,
-                        "next_step": "Do not try to install browser packages in the sandbox. Continue with static checks or ask the user to install the host browser extra.",
-                    }
-            if capability == "memory":
-                try:
-                    self.client.memory.health()
-                except Exception as exc:
-                    return {
-                        "ok": False, "available": False, "capability": capability,
-                        "message": f"ARC Memory is unavailable: {type(exc).__name__}: {str(exc)[:200]}",
-                        "next_step": "Continue without long-term memory; do not retry until the Memory service is healthy.",
-                    }
-            if self._current_settings.get("tool_strategy") == "programmatic":
-                return {"ok": False, "available": False, "message": "In-turn capability activation requires Native tools. Switch Tool Strategy to Native tools; do not retry using programmatic mode."}
-            try:
-                self.main_agent.enable_tools(group)
-            except Exception as exc:
-                return {"ok": False, "message": f"Capability activation failed: {type(exc).__name__}: {str(exc)[:240]}"}
-            self._active_capabilities.add(capability)
-            network_note = (
-                " Local preview of sandbox processes may also require the Network toggle."
-                if capability == "inspect" and not bool(self._current_settings.get("share_network", False))
-                else ""
-            )
-            self.call_from_thread(self._set_task_hud_stage, capability)
-            return {
-                "ok": True, "capability": capability, "enabled_tools": group,
-                "message": f"Capability {capability} is enabled for this task phase.{network_note}",
-            }
+            """Load one capability from the capability map for the current task phase."""
+            result = self._activate_capability(capability)
+            if result.get("ok"):
+                self.call_from_thread(self._set_task_hud_stage, capability)
+            return result
 
         tools = [list_files, read_file, search_text, web_search, git_status, git_diff]
         if read_only:
             return tools
         return tools + [
             write_file, edit_file, run_command, start_process, process_status,
-            process_output, stop_process, browser_inspect,
-            ask_user, request_capability, project_memory,
+            process_output, stop_process, wait_for_process, browser_inspect,
+            ask_user, request_capability, project_memory, show_plan_ui,
         ]
 
     def _delegate_tool(self):

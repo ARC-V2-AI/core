@@ -3897,6 +3897,9 @@ class CodingAgentApp(App[None]):
             begin_task = getattr(self.main_agent, "begin_task", None)
             if callable(begin_task):
                 begin_task(prompt)
+            begin_task = getattr(self.main_agent, "begin_task", None)
+            if callable(begin_task):
+                begin_task(prompt)
             self.call_from_thread(self._set_stream_status, "Discovering task capabilities", "CAPABILITY")
             phase_setter = getattr(self.main_agent, "set_task_phase", None)
             if callable(phase_setter):

@@ -19,17 +19,22 @@ from __future__ import annotations
 
 import ast
 import hashlib
+import html
 import json
 import os
+import re
 import shutil
 import signal
 import shlex
 import subprocess
+import threading
 import time
 import uuid
 from concurrent.futures import Future
 from pathlib import Path
-from urllib.parse import unquote, urlparse
+from html.parser import HTMLParser
+from urllib.parse import parse_qs, unquote, urlencode, urlparse
+from urllib.request import Request as URLRequest, urlopen
 from typing import Any
 
 from textual import work
@@ -115,11 +120,60 @@ def _env_context_limit() -> int:
         return 16_384
 
 
+class _DuckDuckGoResultParser(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.results = []
+        self.active = None
+
+    def handle_starttag(self, tag, attrs):
+        values = dict(attrs)
+        classes = set((values.get('class') or '').split())
+        if tag == 'a' and {'result-link', 'result__a'} & classes and values.get('href'):
+            self.active = {'url': html.unescape(values['href']), 'title': ''}
+
+    def handle_data(self, data):
+        if self.active is not None:
+            self.active['title'] += data
+
+    def handle_endtag(self, tag):
+        if tag == 'a' and self.active is not None:
+            title = ' '.join(self.active['title'].split())
+            if title:
+                self.results.append({'title': title, 'url': self.active['url']})
+            self.active = None
+
+
+def _review_result_approved(report: str) -> bool:
+    value = report.strip()
+    if value.startswith('```'):
+        value = re.sub(r'^```(?:json)?\s*|\s*```$', '', value, flags=re.IGNORECASE)
+    try:
+        payload = json.loads(value)
+    except (TypeError, ValueError):
+        payload = None
+    if isinstance(payload, dict):
+        decisions = payload.get('decisions')
+        if isinstance(decisions, dict):
+            if decisions.get('approve') is True:
+                return True
+            if decisions.get('approve') is False:
+                return False
+        findings = payload.get('findings')
+        if isinstance(findings, str):
+            return bool(re.match(r'^\s*APPROVE(?:\b|\s|[-—:])', findings, re.IGNORECASE))
+        return False
+    return bool(re.match(r'^\s*APPROVE(?:\b|\s|[-—:])', value, re.IGNORECASE))
+
+
 MAIN_INSTRUCTIONS = """You are ARC Code, a local-first coding agent working in one selected project.
 
 WORKFLOW
 - Inspect project instructions and the relevant files first. For meaningful tasks, give a one-line plan, then act.
-- Use list_files, read_file, search_text, edit_file and write_file. Prefer exact edit_file replacements for focused changes and write_file for new/complete files.
+- Use list_files, read_file, search_text, web_search, edit_file and write_file. Prefer exact edit_file replacements for focused changes and write_file for new files.
+- If a requested path is new or the proposed diff creates it, do not call read_file on that missing path. Verify it with list_files, then write it once.
+- Treat a failed or denied write as final until you have read the exact error and changed the cause. Never repeat an identical denied operation or try to bypass a user's denial.
+- Use search_text with regex=true only for regular expressions; without it, searches are literal. Use web_search only when host network sharing is enabled.
 - Keep file API paths workspace-relative. In shell commands use /workspace/<path>; the SDK maps this to the selected host workspace. Never invent host paths or use sudo.
 - Make focused edits, run relevant checks, fix actual failures, and report only verified results.
 - Use start_process for a local dev server, browser_screenshot for a localhost preview, then read_file on the PNG to inspect it. Repeat only when the screenshot reveals a concrete issue.
@@ -266,34 +320,62 @@ class AttachmentScreen(ModalScreen[str | None]):
             self._browse_file()
 
     def _browse_file(self) -> None:
-        candidates = [
-            ("zenity", ["zenity", "--file-selection", "--title=Add attachment"]),
-            ("kdialog", ["kdialog", "--getopenfilename", str(Path.home()), "All files (*)"]),
-        ]
+        desktop = os.getenv("XDG_CURRENT_DESKTOP", "").casefold()
+        kde = "kde" in desktop or "plasma" in desktop
+        kdialog = ("kdialog", ["kdialog", "--getopenfilename", str(Path.home()), "All files (*)"])
+        zenity = ("zenity", ["zenity", "--file-selection", "--title=Add attachment"])
+        candidates = [kdialog, zenity] if kde else [zenity, kdialog]
+        errors: list[str] = []
         for executable, command in candidates:
             if shutil.which(executable) is None:
                 continue
             try:
-                result = subprocess.run(
-                    command,
-                    capture_output=True,
-                    text=True,
-                    timeout=120,
-                    check=False,
-                )
+                result = subprocess.run(command, capture_output=True, text=True, timeout=120, check=False)
             except (OSError, subprocess.TimeoutExpired) as exc:
-                self.query_one("#attachment-help", Static).update(
-                    f"File chooser failed: {exc}. Paste or drop a path into the field."
-                )
-                return
+                errors.append(f"{executable}: {exc}")
+                continue
             if result.returncode == 0 and result.stdout.strip():
                 self.query_one("#attachment-path", Input).value = result.stdout.strip()
                 return
-            if result.returncode == 1:
+            if result.returncode in {1, 255} and not result.stderr.strip():
                 return
-        self.query_one("#attachment-help", Static).update(
-            "No zenity or kdialog file chooser was found. Drop a file into the field or paste its path."
+            if result.stderr.strip():
+                errors.append(f"{executable}: {result.stderr.strip()[:240]}")
+
+        qt_script = (
+            "try:\n"
+            " from PySide6.QtWidgets import QApplication, QFileDialog\n"
+            "except ImportError:\n"
+            " try:\n  from PyQt6.QtWidgets import QApplication, QFileDialog\n"
+            " except ImportError:\n  from PyQt5.QtWidgets import QApplication, QFileDialog\n"
+            "app=QApplication([]); selected=QFileDialog.getOpenFileName(None, 'Add attachment')[0]\n"
+            "if selected: print(selected)\n"
         )
+        tk_script = (
+            "import tkinter as tk; from tkinter import filedialog; "
+            "root=tk.Tk(); root.withdraw(); root.attributes('-topmost', True); "
+            "selected=filedialog.askopenfilename(title='Add attachment'); "
+            "print(selected) if selected else None; root.destroy()"
+        )
+        for name, command in (
+            ("Qt", ["python3", "-c", qt_script]),
+            ("Tk", ["python3", "-c", tk_script]),
+        ):
+            try:
+                result = subprocess.run(command, capture_output=True, text=True, timeout=120, check=False)
+            except (OSError, subprocess.TimeoutExpired) as exc:
+                errors.append(f"{name}: {exc}")
+                continue
+            if result.returncode == 0 and result.stdout.strip():
+                self.query_one("#attachment-path", Input).value = result.stdout.strip()
+                return
+            if result.stderr.strip():
+                errors.append(f"{name}: {result.stderr.strip()[:240]}")
+
+        detail = "No working desktop file chooser was found. Paste a path or drop a file into the field."
+        if errors:
+            detail += " Last errors: " + " | ".join(errors[-2:])
+        self.query_one("#attachment-help", Static).update(detail)
 
     def action_cancel(self) -> None:
         self.dismiss(None)
@@ -318,6 +400,10 @@ class CodingAgentApp(App[None]):
     #topbar { height: 3; min-height: 3; align-vertical: middle; }
     #project-label { width: 1fr; color: #dce5f2; text-style: bold; content-align: left middle; }
     #execution-mode { width: 23; }
+    #settings-button { width: 12; margin-right: 1; }
+    #stop { display: none; min-width: 12; }
+    #side-pane { height: auto; max-height: 55%; overflow-y: auto; border: round #26364a; padding: 1; }
+    #tool-calls-toggle { height: auto; min-height: 1; }
     #tool-strategy { width: 22; }
     #shell-label, #network-label { width: auto; color: #9badc3; content-align: center middle; margin-left: 1; }
     #allow-shell, #share-network { width: 7; }
@@ -363,7 +449,11 @@ class CodingAgentApp(App[None]):
         self._sandbox_network: bool | None = None
         self._voice_recording: subprocess.Popen | None = None
         self._voice_recording_path: Path | None = None
-        self._attachment_busy = False
+        self._attachment_lock = threading.Lock()
+        self._attachment_workers = 0
+        self._cancel_requested = threading.Event()
+        self._voice_language = "de"
+        self._voice_architecture = "small-streaming"
         self.model_name = "connecting"
         self._requested_context_limit = _env_context_limit()
         self.context_capacity = self._requested_context_limit
@@ -412,6 +502,7 @@ class CodingAgentApp(App[None]):
         with Vertical(id="main-pane"):
             with Horizontal(id="topbar"):
                 yield Static(f"ARC  /  {self.workspace.name}", id="project-label")
+                yield Button("Settings", id="settings-button")
                 yield Select(
                     [("Auto · sandbox", "work"), ("Ask before actions", "build"), ("Plan", "plan")],
                     value="work", id="execution-mode", allow_blank=False,
@@ -433,9 +524,9 @@ class CodingAgentApp(App[None]):
             with Vertical(id="chat-scroll"):
                 yield RichLog(id="conversation", wrap=True, markup=False, highlight=False)
                 with Vertical(id="tool-calls-panel"):
-                    yield Static("TOOL CALLS", id="tool-call-heading")
-                    with Vertical(id="tool-call-feed"):
-                        yield Static("No tool calls yet.", id="tool-call-empty", classes="muted")
+                    with Collapsible(title="Activity · tool calls", id="tool-calls-toggle", collapsed=True):
+                        with Vertical(id="tool-call-feed"):
+                            yield Static("No tool calls yet.", id="tool-call-empty", classes="muted")
             with Vertical(id="stream-panel"):
                 with Horizontal(id="stream-header"):
                     yield Static("·", id="stream-marker")
@@ -462,6 +553,7 @@ class CodingAgentApp(App[None]):
                 yield TextArea("", id="prompt", show_line_numbers=False, soft_wrap=True)
                 with Horizontal(id="buttons"):
                     yield Button("Send  Ctrl+Enter", id="send", variant="primary")
+                    yield Button("Stop", id="stop", variant="error")
                     yield Button("New session", id="clear")
                     yield Button("Refresh runtime", id="refresh")
                     yield Button("Quit", id="quit", variant="error")
@@ -503,6 +595,12 @@ class CodingAgentApp(App[None]):
                               ("Medium", "medium"), ("High", "high")],
                              value="medium", id="reasoning-effort", allow_blank=False)
                 yield Static("Effort is a request-level hint.", id="reasoning-description")
+                yield Static("Show model reasoning", classes="muted")
+                yield Switch(value=False, id="show-reasoning", tooltip="Show the reasoning text emitted by the local model when available.")
+                yield Static("Voice language", classes="muted")
+                yield Select([("Automatic language", "auto"), ("German", "de"), ("English", "en")], value="de", id="voice-language", allow_blank=False)
+                yield Static("Voice recognition quality · higher quality uses more CPU", classes="muted")
+                yield Select([("Accurate · small-streaming", "small-streaming"), ("Fast · tiny-streaming", "tiny-streaming")], value="small-streaming", id="voice-architecture", allow_blank=False)
                 yield Input(value="8192", id="max-tool-call")
                 yield Switch(value=True, id="shell-row")
                 yield Static("ON", id="shell-state")
@@ -702,6 +800,14 @@ class CodingAgentApp(App[None]):
             "share-network": "network-state",
         }
         status_id = status_ids.get(switch_id or "")
+        if switch_id == "show-reasoning":
+            panel = self.query_one("#reasoning-panel", Collapsible)
+            panel.display = bool(event.value)
+            panel.collapsed = not bool(event.value)
+            if event.value:
+                self.query_one("#reasoning-output", Static).update(
+                    self._current_reasoning or "No reasoning emitted for this turn."
+                )
         if status_id is not None:
             status = self.query_one(f"#{status_id}", Static)
             status.update("ON" if event.value else "OFF")
@@ -743,6 +849,10 @@ class CodingAgentApp(App[None]):
             return
         if widget_id == "approval-mode":
             self._update_approval_description()
+        elif widget_id == "voice-language":
+            self._voice_language = str(event.value or "de")
+        elif widget_id == "voice-architecture":
+            self._voice_architecture = str(event.value or "small-streaming")
         elif widget_id == "reasoning-effort":
             descriptions = {
                 "auto": "Follow the model's native template behavior.",
@@ -921,48 +1031,44 @@ class CodingAgentApp(App[None]):
                     "content": text[:limit], "truncated": len(text) > limit}
 
         @tool
-        def search_text(
-            query: str, path: str = ".", max_matches: int = 25
-        ) -> dict[str, Any]:
-            """Search UTF-8 text files under a workspace directory, skipping common dependency and VCS folders."""
+        def search_text(query: str, path: str = ".", max_matches: int = 25,
+                        regex: bool = False) -> dict[str, Any]:
+            """Search UTF-8 text files. Set regex=true for regular expressions; default matching is literal."""
             if not query:
                 raise ValueError("query cannot be empty")
+            pattern = None
+            if regex:
+                try:
+                    pattern = re.compile(query, re.IGNORECASE)
+                except re.error as exc:
+                    raise ValueError(f"Invalid search regular expression: {exc}") from exc
             root = self._resolve_workspace_path(path)
             if not root.is_dir():
                 raise ValueError(f"Not a directory: {path}")
             limit = max(1, min(int(max_matches), 50))
             matches: list[dict[str, Any]] = []
             for current, directories, filenames in os.walk(root):
-                directories[:] = [
-                    name
-                    for name in directories
-                    if name not in IGNORED_DIRS and not name.startswith(".")
-                ]
+                directories[:] = [name for name in directories
+                                  if name not in IGNORED_DIRS and not name.startswith(".")]
                 for filename in filenames:
                     if filename.startswith("."):
                         continue
                     candidate = Path(current) / filename
                     try:
                         resolved = self._resolve_workspace_path(str(candidate.relative_to(self.workspace)))
-                        if is_sensitive_path(resolved):
-                            continue
-                        if candidate.stat().st_size > 500_000:
+                        if is_sensitive_path(resolved) or candidate.stat().st_size > 500_000:
                             continue
                         content = candidate.read_text(encoding="utf-8")
                     except (OSError, UnicodeDecodeError, ValueError):
                         continue
                     for line_number, line in enumerate(content.splitlines(), start=1):
-                        if query.casefold() in line.casefold():
-                            matches.append(
-                                {
-                                    "path": str(candidate.relative_to(self.workspace)),
-                                    "line": line_number,
-                                    "text": line[:300],
-                                }
-                            )
+                        found = bool(pattern.search(line)) if pattern is not None else query.casefold() in line.casefold()
+                        if found:
+                            matches.append({"path": str(candidate.relative_to(self.workspace)),
+                                            "line": line_number, "text": line[:300]})
                             if len(matches) >= limit:
-                                return {"matches": matches, "truncated": True}
-            return {"matches": matches, "truncated": False}
+                                return {"matches": matches, "truncated": True, "regex": regex}
+            return {"matches": matches, "truncated": False, "regex": regex}
 
         @tool
         def write_file(path: str, content: str) -> dict[str, Any]:
@@ -1312,7 +1418,53 @@ class CodingAgentApp(App[None]):
             result["stdout"] = str(result.get("stdout", ""))[:max(1, min(int(max_chars), 20_000))]
             return result
 
-        tools = [list_files, read_file, search_text, git_status, git_diff]
+        @tool
+        def web_search(query: str, max_results: int = 6) -> dict[str, Any]:
+            """Search the public web with DuckDuckGo. Requires host network sharing in ARC Code Settings."""
+            query = str(query).strip()
+            if not query:
+                return {"ok": False, "error": "query_empty", "message": "A non-empty search query is required."}
+            if not bool(self._current_settings.get("share_network", False)):
+                return {
+                    "ok": False, "denied": True, "error": "network_disabled",
+                    "message": "Web search is disabled while host network sharing is off. Ask the user to enable Network in ARC Code before searching.",
+                }
+            limit = max(1, min(int(max_results), 10))
+            url = "https://lite.duckduckgo.com/lite/?" + urlencode({"q": query})
+            request = URLRequest(
+                url,
+                headers={"User-Agent": "Mozilla/5.0 (compatible; ARC-Code/1.0)", "Accept": "text/html"},
+            )
+            try:
+                with urlopen(request, timeout=15) as response:
+                    if int(getattr(response, "status", 200)) != 200:
+                        return {"ok": False, "error": "search_http_error", "status": response.status}
+                    document = response.read(2_000_000).decode("utf-8", errors="replace")
+                parser = _DuckDuckGoResultParser()
+                parser.feed(document)
+                results: list[dict[str, str]] = []
+                seen: set[str] = set()
+                for item in parser.results:
+                    raw_url = item["url"]
+                    if raw_url.startswith("//"):
+                        raw_url = "https:" + raw_url
+                    parsed = urlparse(raw_url)
+                    if parsed.netloc.endswith("duckduckgo.com") and parsed.path.startswith("/l/"):
+                        raw_url = parse_qs(parsed.query).get("uddg", [raw_url])[0]
+                    if not raw_url.startswith(("https://", "http://")) or raw_url in seen:
+                        continue
+                    seen.add(raw_url)
+                    results.append({"title": item["title"][:240], "url": raw_url})
+                    if len(results) >= limit:
+                        break
+                return {
+                    "ok": bool(results), "query": query, "provider": "DuckDuckGo",
+                    "results": results, "message": None if results else "No results were extracted from the search page.",
+                }
+            except Exception as exc:
+                return {"ok": False, "error": type(exc).__name__, "message": str(exc)[:400]}
+
+        tools = [list_files, read_file, search_text, web_search, git_status, git_diff]
         if read_only:
             return tools
         return tools + [
@@ -1593,14 +1745,13 @@ class CodingAgentApp(App[None]):
         self.call_from_thread(self._set_stream_status, "Subagent reviewing proposed operation", "REVIEW")
         result = self._run_subagent(review_task, "approval-review", parent_agent="MAIN")
         report = str(result.get("result") or "").strip()
-        decision = report.splitlines()[0].strip().upper() if report else "REJECT"
-        approved = decision == "APPROVE" and bool(result.get("ok"))
+        approved = _review_result_approved(report) and bool(result.get("ok"))
         return approved, report[:1_200] or str(result.get("error") or "No review result.")
 
     def _approve_workspace_write(self, title: str, detail: str, warning: str = "") -> bool:
         settings = self._current_settings or self._settings()
         execution_mode = str(settings.get("execution_mode", "build"))
-        approval_mode = "review" if execution_mode == "work" else str(settings.get("approval_mode", "manual"))
+        approval_mode = "none" if execution_mode == "work" else str(settings.get("approval_mode", "manual"))
         if execution_mode == "plan":
             return False
         if approval_mode == "none":
@@ -1747,6 +1898,9 @@ class CodingAgentApp(App[None]):
             current["name"] = name
             current["agent"] = agent_name
 
+        self.query_one("#tool-calls-toggle", Collapsible).title = (
+            f"Activity · {len(self._tool_call_order)} tool calls"
+        )
         duration = duration_ms
         if duration is None and state == "RUNNING":
             duration = (time.monotonic() - started) * 1000
@@ -1774,6 +1928,7 @@ class CodingAgentApp(App[None]):
         # Keep the original placeholder mounted. Textual removes children
         # asynchronously, so removing and immediately remounting another
         # widget with the same ID can raise DuplicateIds.
+        self.query_one("#tool-calls-toggle", Collapsible).title = "Activity · tool calls"
         for child in list(feed.children):
             if child is not empty_state:
                 child.remove()
@@ -2065,7 +2220,8 @@ class CodingAgentApp(App[None]):
         self._current_reasoning += chunk
         self.query_one("#reasoning-output", Static).update(self._current_reasoning[-6_000:])
         panel = self.query_one("#reasoning-panel", Collapsible)
-        if panel.collapsed and self._current_reasoning:
+        if self.query_one("#show-reasoning", Switch).value:
+            panel.display = True
             panel.collapsed = False
         self._set_stream_status("Thinking · model reasoning", "THINKING")
 
@@ -2161,6 +2317,8 @@ class CodingAgentApp(App[None]):
         self._set_stream_status("Thinking · preparing context", "THINKING")
         self._set_agent_state("MAIN", "INSPECTING CONTEXT")
         self.query_one("#send", Button).disabled = True
+        self.query_one("#stop", Button).display = True
+        self.query_one("#stop", Button).disabled = False
         self.query_one("#prompt", TextArea).disabled = True
         for selector in (
             "#max-output",
@@ -2182,7 +2340,7 @@ class CodingAgentApp(App[None]):
         if accumulated:
             self._set_stream_status("Writing response", "RESPONSE")
 
-    def _end_turn(self, result: str, error: str | None = None) -> None:
+    def _end_turn(self, result: str, error: str | None = None, *, cancelled: bool = False) -> None:
         from rich.markdown import Markdown
         from rich.text import Text
 
@@ -2195,11 +2353,16 @@ class CodingAgentApp(App[None]):
         if error:
             label = "TASK NOT VERIFIED" if result else "REQUEST FAILED"
             log.write(Text(f"{label} · {error}", style="bold #fca5a5"))
+        elif cancelled:
+            log.write(Text("TASK STOPPED · generation was interrupted by the user", style="bold #fbbf24"))
         self.query_one("#live-output", Static).update("Ready for the next task.")
         self._set_stream_status(
-            "Task failed · inspect the conversation" if error else "Task completed",
-            "ERROR" if error else "DONE",
+            "Task interrupted" if cancelled else ("Task failed · inspect the conversation" if error else "Task completed"),
+            "CANCELLED" if cancelled else ("ERROR" if error else "DONE"),
         )
+        self.query_one("#stop", Button).display = False
+        self.query_one("#stop", Button).disabled = False
+        self.query_one("#send", Button).display = True
         self.query_one("#send", Button).disabled = False
         self.query_one("#prompt", TextArea).disabled = False
         for selector in (
@@ -2336,7 +2499,13 @@ class CodingAgentApp(App[None]):
     def _run_prompt_worker(self, prompt: str, settings: dict[str, Any]) -> None:
         try:
             self.call_from_thread(self._begin_turn, prompt)
+            if self._cancel_requested.is_set():
+                self.call_from_thread(self._end_turn, "", cancelled=True)
+                return
             self._inspect_context("MAIN", self.main_agent, prompt, settings)
+            if self._cancel_requested.is_set():
+                self.call_from_thread(self._end_turn, "", cancelled=True)
+                return
             output: list[str] = []
             self.call_from_thread(self._set_agent_state, "MAIN", "GENERATING")
             if settings.get("execution_mode") == "work":
@@ -2399,12 +2568,17 @@ class CodingAgentApp(App[None]):
             last_result = self.main_agent.last_result
             result = last_result.text if last_result is not None else "".join(output).strip()
             blocker = completion_blocker(last_result)
-            if blocker:
+            if self._cancel_requested.is_set() or bool(getattr(self.main_agent, "cancelled", False)):
+                self.call_from_thread(self._end_turn, result, cancelled=True)
+            elif blocker:
                 self.call_from_thread(self._end_turn, result, blocker)
             else:
                 self.call_from_thread(self._end_turn, result)
         except Exception as exc:
-            self.call_from_thread(self._end_turn, "", str(exc))
+            if self._cancel_requested.is_set():
+                self.call_from_thread(self._end_turn, "", cancelled=True)
+            else:
+                self.call_from_thread(self._end_turn, "", str(exc))
         finally:
             try:
                 self.main_agent.save(title=f"ARC Code · {self.workspace.name}")
@@ -2412,9 +2586,10 @@ class CodingAgentApp(App[None]):
                 self.call_from_thread(self._write_log, f"Session save warning: {exc}", "#fbbf24")
             self._busy = False
 
-    @work(thread=True, exclusive=True, group="attachment")
+    @work(thread=True, group="attachment")
     def _attach_file_worker(self, path: str) -> None:
-        self._attachment_busy = True
+        with self._attachment_lock:
+            self._attachment_workers += 1
         try:
             target = self._resolve_attachment_path(path)
             if is_sensitive_path(target):
@@ -2441,9 +2616,10 @@ class CodingAgentApp(App[None]):
                 + (f"\nWarnings: {'; '.join(map(str, warnings))}" if warnings else "")
                 + "\n[END ATTACHMENT]\n"
             )
-            self._pending_attachment_context = (
-                self._pending_attachment_context + block
-            )[-24_000:]
+            with self._attachment_lock:
+                self._pending_attachment_context = (
+                    self._pending_attachment_context + block
+                )[-24_000:]
             self.call_from_thread(
                 self._write_log, f"Attached {target.name} · {kind}", "#93c5fd"
             )
@@ -2454,7 +2630,8 @@ class CodingAgentApp(App[None]):
                 "#fca5a5",
             )
         finally:
-            self._attachment_busy = False
+            with self._attachment_lock:
+                self._attachment_workers = max(0, self._attachment_workers - 1)
 
     def _toggle_voice_recording(self) -> None:
         process = self._voice_recording
@@ -2463,10 +2640,6 @@ class CodingAgentApp(App[None]):
             self.query_one("#record-voice", Button).disabled = True
             self._stop_voice_recording_worker()
             return
-        if self._attachment_busy:
-            self._write_log("Wait for the current attachment to finish first.", "#fbbf24")
-            return
-
         recorder = shutil.which("arecord")
         command: list[str]
         if recorder:
@@ -2502,7 +2675,6 @@ class CodingAgentApp(App[None]):
             self._write_log(f"Could not start microphone recording: {exc}", "#fca5a5")
             return
         self._voice_recording_path = path
-        self._attachment_busy = True
         button = self.query_one("#record-voice", Button)
         button.label = "Stop"
         button.variant = "error"
@@ -2534,7 +2706,10 @@ class CodingAgentApp(App[None]):
             self.call_from_thread(
                 self._set_stream_status, "Transcribing voice with local Moonshine STT", "THINKING"
             )
-            transcription = self.client.audio.transcribe(path)
+            language = self._voice_language if self._voice_language != "auto" else None
+            transcription = self.client.audio.transcribe(
+                path, language=language, architecture=self._voice_architecture
+            )
             transcript = transcription.text.strip()
             if not transcript:
                 self.call_from_thread(
@@ -2561,7 +2736,6 @@ class CodingAgentApp(App[None]):
                     path.unlink(missing_ok=True)
                 except OSError:
                     pass
-            self._attachment_busy = False
             self.call_from_thread(self._reset_voice_record_button)
 
     def _insert_transcribed_text(self, transcript: str) -> None:
@@ -2970,25 +3144,48 @@ class CodingAgentApp(App[None]):
         prompt = prompt_widget.text.strip()
         if not prompt:
             return
-        if self._attachment_busy:
-            self._write_log("An attachment is still being processed. Send the task when it finishes.", "#fbbf24")
+        with self._attachment_lock:
+            attachments_pending = self._attachment_workers > 0
+        if attachments_pending:
+            self._write_log("An attachment is still being processed. Send again when processing finishes.", "#fbbf24")
             return
         prompt_widget.clear()
+        self._cancel_requested.clear()
+        reset_cancel = getattr(self.main_agent, "reset_cancellation", None)
+        if callable(reset_cancel):
+            reset_cancel()
         if prompt.startswith("/") and self._handle_command(prompt):
             return
-        if self._pending_attachment_context:
+        with self._attachment_lock:
+            attachment_context = self._pending_attachment_context
+            self._pending_attachment_context = ""
+        if attachment_context:
             prompt = (
                 "Use the following attached workspace file context as source material. "
                 "For edits, reopen the original file with read_file before changing it.\n"
-                + self._pending_attachment_context + "\nUSER REQUEST:\n" + prompt
+                + attachment_context + "\nUSER REQUEST:\n" + prompt
             )
-            self._pending_attachment_context = ""
         self._current_settings = self._settings()
         self._plan_mode = self._current_settings["execution_mode"] == "plan"
         self._work_only = self._current_settings["execution_mode"] == "work"
-        self.main_agent.max_iterations = 12 if self._work_only else 8
+        self.main_agent.max_iterations = 18 if self._work_only else 10
         self._busy = True
         self._run_prompt_worker(prompt, dict(self._current_settings))
+
+    def action_cancel_task(self) -> None:
+        if not self._busy:
+            return
+        self._cancel_requested.set()
+        cancel = getattr(self.main_agent, "cancel", None)
+        if callable(cancel):
+            cancel()
+        self.query_one("#stop", Button).disabled = True
+        self._set_stream_status("Stopping agent · closing the active request", "CANCELLED")
+
+    def action_toggle_settings(self) -> None:
+        pane = self.query_one("#side-pane", Vertical)
+        pane.display = not pane.display
+        self.query_one("#settings-button", Button).label = "Close settings" if pane.display else "Settings"
 
     def action_clear_history(self) -> None:
         if self._busy:
@@ -3004,17 +3201,15 @@ class CodingAgentApp(App[None]):
     def _on_attachment_selected(self, path: str | None) -> None:
         if not path:
             return
-        if self._attachment_busy:
-            self._write_log("Wait for the current attachment to finish first.", "#fbbf24")
-            return
         self._attach_file_worker(path)
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         if event.button.id == "attach-file":
-            if self._attachment_busy:
-                self._write_log("Wait for the current attachment to finish first.", "#fbbf24")
-                return
             self.push_screen(AttachmentScreen(), callback=self._on_attachment_selected)
+        elif event.button.id == "settings-button":
+            self.action_toggle_settings()
+        elif event.button.id == "stop":
+            self.action_cancel_task()
         elif event.button.id == "record-voice":
             self._toggle_voice_recording()
         elif event.button.id == "send":

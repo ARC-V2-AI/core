@@ -85,3 +85,20 @@ def test_work_only_shell_and_process_tools_use_the_sdk_sandbox():
     assert "def process_output(process_id: str)" in source
     assert "def stop_process(process_id: str)" in source
     assert "Network is disabled by default inside the sandbox" in source
+
+
+
+def test_structured_subagent_approval_report_is_accepted():
+    from arc.code.app import _review_result_approved
+    assert _review_result_approved('{"findings": "APPROVE — safe", "decisions": {"approve": true}}') is True
+
+
+def test_structured_subagent_rejection_report_is_not_accepted():
+    from arc.code.app import _review_result_approved
+    assert _review_result_approved('{"findings": "REJECT — destructive", "decisions": {"approve": false}}') is False
+
+
+def test_subagent_approval_plain_text_compatibility():
+    from arc.code.app import _review_result_approved
+    assert _review_result_approved("APPROVE — safe") is True
+    assert _review_result_approved("REJECT — unsafe") is False

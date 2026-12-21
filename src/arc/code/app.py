@@ -1223,7 +1223,7 @@ class CodingAgentApp(App[None]):
                 )
                 yield Static("Tool-call protocol", id="tool-strategy-label")
                 yield Select(
-                    [("Native tool calling", "native"), ("Programmatic fallback", "programmatic")],
+                    [("Native", "native"), ("Programmatic", "programmatic")],
                     value="native", id="tool-strategy", allow_blank=False,
                 )
                 yield Static(

@@ -12,6 +12,10 @@ Every task starts with a compact native-tool surface:
 - `request_capability`
 
 Global memory and note injection are disabled for the main coding Agent bootstrap.
+A single `project_memory` tool is registered locally but hidden until the harness
+exposes the `memory` capability. It supports narrow search and durable project
+decision storage in the `arc-code` namespace; no memory records are automatically
+retrieved or injected at the beginning of each turn.
 Task checkpoints, session history, attachments and runtime context remain managed by
 the harness/SessionStore outside the model prompt.
 
@@ -30,6 +34,7 @@ The model requests a capability only when the current step needs it:
 | `ask_user` | `ask_user` | Typed question renderer |
 | `delegate` | `delegate_to_subagent` | Subagent runtime available |
 | `research` | `web_search` | Network sharing enabled |
+| `memory` | `project_memory` | On-demand search/remember in the `arc-code` namespace |
 
 Capability activation takes effect on the next model iteration in the same Agent run.
 Core resets to the minimal surface at the end of each user task. Programmatic tool

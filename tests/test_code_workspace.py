@@ -264,13 +264,16 @@ def test_clear_tool_call_cards_reuses_placeholder_without_remounting_it() -> Non
     class FakeApp:
         def __init__(self) -> None:
             self.feed = FakeFeed()
+            self.activity_summary = FakeWidget("tool-calls-toggle")
             self._tool_call_widgets = {"call-1": object()}
             self._tool_call_order = ["call-1"]
             self._tool_call_started_at = {"call-1": 1.0}
             self._announced_tool_calls = {"call-1"}
             self._active_tool_call_id = "call-1"
 
-        def query_one(self, selector: str, _widget_type: type) -> FakeFeed:
+        def query_one(self, selector: str, _widget_type: type) -> FakeWidget | FakeFeed:
+            if selector == "#tool-calls-toggle":
+                return self.activity_summary
             assert selector == "#tool-call-feed"
             return self.feed
 
@@ -404,7 +407,9 @@ def test_voice_stop_uses_stt_endpoint_and_inserts_editable_prompt_text() -> None
     voice = source.split("def _stop_voice_recording_worker", 1)[1].split(
         "def _insert_transcribed_text", 1
     )[0]
-    assert "self.client.audio.transcribe(path)" in voice
+    assert "self.client.audio.transcribe(" in voice
+    assert "language=language" in voice
+    assert "architecture=self._voice_architecture" in voice
     assert "_attach_file_worker" not in voice
     assert "self._insert_transcribed_text, transcript" in voice
     insert = source.split("def _insert_transcribed_text", 1)[1].split(

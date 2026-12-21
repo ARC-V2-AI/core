@@ -713,6 +713,16 @@ def test_server_process_tools_are_idempotent_and_expose_readiness_guards():
     assert "Do not start a duplicate server" in source
 
 
+def test_long_running_servers_are_not_started_with_blocking_run_command():
+    from arc.code.app import _looks_like_long_running_server
+
+    assert _looks_like_long_running_server("python3 -m http.server 8080")
+    assert _looks_like_long_running_server("npm run dev -- --host 0.0.0.0")
+    assert _looks_like_long_running_server("uvicorn app:app --reload --port 8000")
+    assert not _looks_like_long_running_server("npm run build")
+    assert not _looks_like_long_running_server("pytest -q")
+
+
 def test_streamed_text_does_not_overwrite_an_active_tool_status():
     source = (Path(__file__).parents[1] / "src" / "arc" / "code" / "app.py").read_text(encoding="utf-8")
     start = source.index("    def _append_live")

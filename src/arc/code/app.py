@@ -1643,6 +1643,8 @@ class CodingAgentApp(App[None]):
             "share-network": "network-state",
         }
         if switch_id == "share-network":
+            # The new policy applies to subsequent sandbox/tool invocations;
+            # an already-running process keeps its namespace.
             self._current_settings["share_network"] = bool(event.value)
             self._apply_permission_setting("share-network", bool(event.value))
         elif switch_id == "allow-shell":

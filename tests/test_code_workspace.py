@@ -334,7 +334,7 @@ def test_core_exposes_native_and_programmatic_tool_modes_and_multimodal_attachme
     app_path = Path(__file__).parents[1] / "src" / "arc" / "code" / "app.py"
     source = app_path.read_text(encoding="utf-8")
     assert 'id="tool-strategy"' in source
-    assert '("Programmatic tools", "programmatic")' in source
+    assert '("Programmatic", "programmatic")' in source
     assert "self.main_agent.run_python(" in source
     assert 'id="attachment-path"' in source
     assert "self.client.files.read(" in source
@@ -525,7 +525,7 @@ def test_arc_code_context_indicator_is_unambiguous_and_summarize_button_is_visib
     assert 'yield Button("Summarize", id="compact-now")' in source
     assert 'label = f"CTX {percentage}%"' in source
     assert 'label = f"CTX {percentage}% · {self._fmt_int(remaining)} free"' not in source
-    assert "#stream-panel { height: 2;" in source
+    assert "#stream-panel { height: 3;" in source
     assert 'self.query_one("#tool-calls-toggle", Collapsible).title = "Activity · Tool Calls"' in source
 
 
@@ -629,7 +629,8 @@ def test_context_details_panel_uses_runtime_metrics_only():
     assert 'id="context-details-panel"' in source
     assert 'id="context-details-value"' in source
     assert "def _update_context_details(" in source
-    assert "Per-component breakdown  not reported by this Runtime version" in source
+    assert '"Fit  "' in source
+    assert "Per-component breakdown  not reported by this Runtime version" not in source
 
 
 def test_context_indicator_uses_textual_compatible_static_constructor():
@@ -795,12 +796,16 @@ def test_file_paste_extraction_supports_local_uri_and_absolute_paths(tmp_path: P
 def test_arc_code_preloads_capabilities_before_context_preflight_and_hides_context_inspector():
     source = (Path(__file__).parents[1] / "src" / "arc" / "code" / "app.py").read_text(encoding="utf-8")
     worker = source.split("def _run_prompt_worker", 1)[1].split("def _attach_file_worker", 1)[0]
+    assert "begin_task(prompt)" in worker
     assert "self._preflight_capabilities(prompt, settings)" in worker
     assert "self._capability_map_prompt(settings, preloaded, unavailable)" in worker
-    assert "task_prompt = capability_map" in worker
+    assert "task_prompt = (" in worker
+    assert "capability_map" in worker
+    assert "selected_skills = select_skills(prompt, limit=2)" in worker
     assert 'self._inspect_context("MAIN", self.main_agent, task_prompt, settings)' in worker
-    assert "#context-details-panel { display: none;" in source
+    assert "#context-details-panel { display: none;" not in source
     assert 'yield Button("Context", id="context-details-toggle")' in source
+    assert '"Fit  "' in source
     assert "#context-details-toggle, #context-details-panel { display: none; }" not in source
 
 
@@ -852,4 +857,78 @@ def test_topbar_controls_have_readable_height_and_compact_responsive_layout():
     assert "Screen.-wide {" in source
     assert "Screen.-normal {" in source
     assert "@media (max-width:" not in source
-    assert "#allow-shell, #share-network { width: auto; min-width: 7; height: auto; min-height: 3;" in source
+    assert "#allow-shell, #share-network { width: 7; min-width: 7; height: 3; min-height: 3;" in source
+
+
+
+def test_task_phase_mapping_and_capability_status_are_compact_and_deterministic():
+    from arc.code.task_progress import format_capability_status, format_task_phase, phase_for_tool
+
+    assert phase_for_tool("run_command", {"command": "pip install requests"}) == "setup"
+    assert phase_for_tool("run_command", {"command": "pytest -q"}) == "test"
+    assert phase_for_tool("browser_inspect", {}) == "verify"
+    assert format_task_phase("implement") == "IMPLEMENT"
+    status = format_capability_status(
+        base_tools=["read_file", "edit_file"],
+        active_tools=["read_file", "edit_file", "run_command", "browser_inspect"],
+        active_capabilities=["execute", "inspect"],
+        blocked={"research": "network disabled"},
+    )
+    assert "ALLOWED NOW" in status
+    assert "read_file" in status and "browser_inspect" in status
+    assert "loaded: execute, inspect" in status
+    assert "research (network disabled)" in status
+    assert len(status.splitlines()) == 2
+
+
+def test_ask_user_is_always_in_the_minimal_surface_and_auto_instructions():
+    source = (Path(__file__).parents[1] / "src" / "arc" / "code" / "app.py").read_text(encoding="utf-8")
+    main_start = source.index('MAIN_INSTRUCTIONS = """')
+    main_end = source.index('\n"""', main_start)
+    instructions = source[main_start:main_end]
+    worker = source.split("def _run_prompt_worker", 1)[1].split("def _attach_file_worker", 1)[0]
+    assert '"request_capability", "ask_user"' in source
+    assert "ask_user is always available, including Auto mode" in instructions
+    assert "never loop on unavailable capabilities or failed dependency installs" in instructions
+    assert "begin_task(prompt)" in worker
+
+
+def test_sandbox_package_controls_are_explicit_and_confirmation_protected():
+    source = (Path(__file__).parents[1] / "src" / "arc" / "code" / "app.py").read_text(encoding="utf-8")
+    assert 'id="sandbox-clear-cache"' in source
+    assert 'id="sandbox-reset-packages"' in source
+    assert "clear_package_cache()" in source
+    assert "clear_package_environment()" in source
+    assert 'self.push_screen(\n                ApprovalScreen(' in source
+    assert "Wait until the current task finishes before resetting Python packages." in source
+
+
+def test_core_marks_task_finished_only_after_a_nonempty_successful_result():
+    source = (Path(__file__).parents[1] / "src" / "arc" / "code" / "app.py").read_text(encoding="utf-8")
+    end = source.split("def _end_turn", 1)[1].split("def _set_agent_state", 1)[0]
+    assert 'active["status"] = "completed"' in end
+    assert 'active["phase"] = "finish"' in end
+    assert 'elif cancelled:' in end
+    assert 'active["status"] = "paused"' in end
+    assert 'active["status"] = "blocked"' in end
+
+
+
+def test_full_tool_access_panel_is_expandable_and_shows_all_loaded_tool_names():
+    source = (Path(__file__).parents[1] / "src" / "arc" / "code" / "app.py").read_text(encoding="utf-8")
+    assert 'title="Full tool access", id="tool-access-panel", collapsed=True' in source
+    assert 'id="tool-access-details"' in source
+    assert 'detail_lines = ["ALLOWED TOOLS"]' in source
+    assert '"LOADED CAPABILITIES · "' in source
+    assert '"BLOCKED"' in source
+
+
+
+def test_runtime_configuration_uses_shared_typed_constants():
+    source = (Path(__file__).parents[1] / "src" / "arc" / "code" / "app.py").read_text(encoding="utf-8")
+    assert "from arc_v2_util.constants import Constant" in source
+    assert 'ARC_RUNTIME_URL = Constant(default="http://127.0.0.1:7842")' in source
+    assert "ARC_RUNTIME_N_CTX = Constant(default=16_384, type=int)" in source
+    assert 'os.getenv("XDG_CURRENT_DESKTOP", "")' in source
+    assert 'os.getenv("ARC_RUNTIME_URL"' not in source
+    assert 'os.getenv("ARC_RUNTIME_N_CTX"' not in source

@@ -230,14 +230,14 @@ def test_kitty_voice_input_converts_ctrl_keydown_and_keyup():
     releases: list[bool] = []
     voice_input = object.__new__(KittyVoiceInput)
     voice_input._pending_input = ""
-    voice_input._kitty_control_character = "\\x12"
+    voice_input._kitty_control_character = "\x12"
     voice_input._kitty_event_pattern = __import__("re").compile(
-        r"\\x1b\\[114;5:([123])u"
+        r"\x1b\[114;5:([123])u"
     )
     voice_input._on_voice_release = lambda: releases.append(True)
     voice_input._buffer = []
     voice_input.stdin_reader = SimpleNamespace(
-        read=lambda: "\\x1b[114;5:1u\\x1b[114;5:3u"
+        read=lambda: "\x1b[114;5:1u\x1b[114;5:3u"
     )
     voice_input.vt100_parser = Vt100Parser(
         lambda key_press: voice_input._buffer.append(key_press)

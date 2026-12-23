@@ -11,6 +11,9 @@ from __future__ import annotations
 import json
 import re
 import shlex
+import shutil
+import subprocess
+import sys
 import threading
 import time
 import uuid
@@ -129,7 +132,8 @@ class AgentBridge:
         self._last_context: dict[str, Any] = {}
         self._base_tools = [
             "list_files", "read_file", "search_text", "write_file", "edit_file",
-            "run_command", "install_dependency", "ask_user", "request_permission",
+            "git_status", "git_diff", "browser_inspect", "run_command",
+            "install_dependency", "ask_user", "request_permission",
         ]
         self.agent = self._create_agent()
         self.agent.notes.reminder_interval = 5 if self.settings.notes_enabled else 2_147_483_647
@@ -398,6 +402,51 @@ class AgentBridge:
             }
 
         @tool(
+            name="git_status",
+            description="Inspect the selected workspace Git status. This is read-only and does not require shell permission.",
+            parameters={"type": "object", "properties": {}, "required": [], "additionalProperties": False},
+        )
+        def git_status() -> dict[str, Any]:
+            return self._run_readonly_git(["status", "--short", "--branch"])
+
+        @tool(
+            name="git_diff",
+            description="Inspect the selected workspace Git diff. This is read-only and does not require shell permission.",
+            parameters={
+                "type": "object",
+                "properties": {"path": {"type": "string"}},
+                "required": [],
+                "additionalProperties": False,
+            },
+        )
+        def git_diff(path: str | None = None) -> dict[str, Any]:
+            arguments = ["diff", "--"]
+            if path:
+                target = resolve_workspace_path(self.workspace, path)
+                arguments.append(target.relative_to(self.workspace).as_posix())
+            else:
+                arguments = ["diff", "--stat"]
+            return self._run_readonly_git(arguments, output_limit=16_000)
+
+        @tool(
+            name="browser_inspect",
+            description="Open a local development preview or approved public HTTP(S) page in headless Chromium and return title, text, screenshot path, console errors and failed requests. If Playwright/Chromium are missing, ARC asks before installing them.",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "url": {"type": "string"},
+                    "wait_until": {"type": "string", "enum": ["domcontentloaded", "load", "networkidle"]},
+                },
+                "required": ["url"],
+                "additionalProperties": False,
+            },
+        )
+        def browser_inspect(
+            url: str, wait_until: Literal["domcontentloaded", "load", "networkidle"] = "domcontentloaded"
+        ) -> dict[str, Any]:
+            return self._browser_inspect(url, wait_until=wait_until)
+
+        @tool(
             name="request_permission",
             description="Pause and ask the user to grant shell or network access for this session. Both are off by default and always require explicit human approval.",
             parameters={
@@ -540,8 +589,165 @@ class AgentBridge:
 
         return [
             list_files, read_file, search_text, write_file, edit_file,
-            request_permission, run_command, install_dependency, ask_user,
+            git_status, git_diff, browser_inspect, request_permission,
+            run_command, install_dependency, ask_user,
         ]
+
+    def _run_readonly_git(self, arguments: list[str], *, output_limit: int = 8_000) -> dict[str, Any]:
+        try:
+            completed = subprocess.run(
+                ["git", *arguments],
+                cwd=self.workspace,
+                capture_output=True,
+                text=True,
+                timeout=15,
+                check=False,
+            )
+        except FileNotFoundError:
+            return {"ok": False, "error": "git_unavailable", "message": "Git is not installed."}
+        except subprocess.TimeoutExpired:
+            return {"ok": False, "error": "git_timeout", "message": "Git inspection timed out."}
+        output = (completed.stdout or "")[-output_limit:]
+        error = (completed.stderr or "")[-2_000:]
+        return {
+            "ok": completed.returncode == 0,
+            "returncode": completed.returncode,
+            "output": output,
+            "error": error or None,
+        }
+
+    def _run_host_command(self, command: list[str], *, timeout: int = 240) -> dict[str, Any]:
+        try:
+            result = subprocess.run(
+                command, cwd=self.workspace, capture_output=True,
+                text=True, timeout=timeout, check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            return {"ok": False, "error": type(exc).__name__, "message": str(exc)[:500]}
+        return {
+            "ok": result.returncode == 0,
+            "returncode": result.returncode,
+            "stdout": (result.stdout or "")[-4_000:],
+            "stderr": (result.stderr or "")[-4_000:],
+        }
+
+    def _approve_host_browser_install(self) -> bool:
+        decision = self._interact(
+            "dependency",
+            "Install Playwright and Chromium?",
+            "Browser inspection is not ready. ARC needs Playwright in the same Python environment as ARC Core and its managed Chromium browser.",
+            ("allow", "deny", "review"),
+            detail="Auto Review can assess the Playwright dependency, but cannot grant shell or network access.",
+        )
+        if decision == "deny":
+            return False
+        if decision == "review":
+            review = self._auto_review_dependency("playwright", "pip", "Enable the optional local browser inspection tool.")
+            self.emit({"type": "review", "review": review})
+            if not review.get("approved"):
+                return False
+        if not self._shell_allowed and not self._request_permission(
+            "shell", "Install Playwright in ARC Core's Python environment."
+        ):
+            return False
+        if not self._network_allowed and not self._request_permission(
+            "network", "Download Playwright and the managed Chromium browser."
+        ):
+            return False
+
+        uv = shutil.which("uv")
+        install_command = (
+            [uv, "pip", "install", "--python", sys.executable, "playwright>=1.45"]
+            if uv else [sys.executable, "-m", "pip", "install", "playwright>=1.45"]
+        )
+        installed = self._run_host_command(install_command, timeout=240)
+        if not installed.get("ok"):
+            return False
+        browser = self._run_host_command(
+            [sys.executable, "-m", "playwright", "install", "chromium"],
+            timeout=420,
+        )
+        return bool(browser.get("ok"))
+
+    def _browser_inspect(
+        self, url: str, *, wait_until: str = "domcontentloaded"
+    ) -> dict[str, Any]:
+        from urllib.parse import urlparse
+
+        parsed = urlparse(str(url).strip())
+        if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+            return {"ok": False, "error": "invalid_url", "message": "Only HTTP(S) URLs are supported."}
+        local = parsed.hostname.casefold() in {"localhost", "127.0.0.1", "::1"}
+        if not local and not self._network_allowed and not self._request_permission(
+            "network", f"Inspect the external page {url[:500]}"
+        ):
+            return {"ok": False, "denied": True, "message": "Network permission was denied."}
+
+        try:
+            from playwright.sync_api import sync_playwright
+        except ImportError:
+            if not self._approve_host_browser_install():
+                return {
+                    "ok": False, "available": False,
+                    "message": "Playwright/Chromium installation was declined or failed.",
+                }
+            try:
+                from playwright.sync_api import sync_playwright
+            except ImportError:
+                return {"ok": False, "available": False, "message": "Playwright is still unavailable after installation."}
+
+        console_errors: list[str] = []
+        page_errors: list[str] = []
+        failed_requests: list[str] = []
+        screenshot = self.workspace / ".arc" / "browser" / f"inspect-{uuid.uuid4().hex[:8]}.png"
+        browser = None
+        try:
+            with sync_playwright() as playwright:
+                executable = Path(playwright.chromium.executable_path)
+                if not executable.is_file():
+                    if not self._approve_host_browser_install():
+                        return {"ok": False, "available": False, "message": "Chromium installation was declined or failed."}
+                browser = playwright.chromium.launch(headless=True)
+                page = browser.new_page(viewport={"width": 1440, "height": 900}, device_scale_factor=1)
+
+                def restrict_requests(route) -> None:
+                    request_host = urlparse(route.request.url).hostname
+                    request_is_local = request_host in {"localhost", "127.0.0.1", "::1"}
+                    if request_is_local or self._network_allowed:
+                        route.continue_()
+                    else:
+                        route.abort()
+
+                page.route("**/*", restrict_requests)
+                page.on("console", lambda message: console_errors.append(message.text[:400]) if message.type == "error" else None)
+                page.on("pageerror", lambda error: page_errors.append(str(error)[:400]))
+                page.on("requestfailed", lambda request: failed_requests.append(
+                    f"{request.method} {request.url[:220]} · {request.failure or 'failed'}"
+                ))
+                response = page.goto(url, wait_until=wait_until, timeout=30_000)
+                page.wait_for_timeout(500)
+                screenshot.parent.mkdir(parents=True, exist_ok=True)
+                page.screenshot(path=str(screenshot), full_page=True)
+                content = page.locator("body").inner_text(timeout=5_000)[:12_000]
+                return {
+                    "ok": bool(response and response.ok),
+                    "url": page.url,
+                    "status": response.status if response else None,
+                    "title": page.title(),
+                    "text": content,
+                    "screenshot": str(screenshot.relative_to(self.workspace)),
+                    "console_errors": console_errors[:20],
+                    "page_errors": page_errors[:20],
+                    "failed_requests": failed_requests[:20],
+                }
+        except Exception as exc:
+            return {"ok": False, "error": type(exc).__name__, "message": str(exc)[:600]}
+        finally:
+            if browser is not None:
+                try:
+                    browser.close()
+                except Exception:
+                    pass
 
     def _interact(
         self, kind: str, title: str, message: str, options: tuple[str, ...],

@@ -7,7 +7,11 @@ from types import SimpleNamespace
 
 import pytest
 
-from arc.code.terminal.app import DisplayEntry, KittyVoiceInput, TerminalCodeApp, TranscriptPane
+from arc_v2_inference_client import AgentEvent, StreamEvent
+
+from arc.code.terminal.app import (
+    DisplayEntry, KittyVoiceInput, SlashCommandCompleter, TerminalCodeApp, TranscriptPane,
+)
 from arc.code.terminal.bridge import AgentBridge, Interaction
 from arc.code.terminal.settings import CodeSettings
 
@@ -94,7 +98,8 @@ def test_clicking_a_transcript_card_toggles_its_expanded_state():
 
 def test_clickable_transcript_fragments_use_prompt_toolkit_mouse_event_signature():
     source = (Path(__file__).parents[1] / "src" / "arc" / "code" / "terminal" / "app.py").read_text(encoding="utf-8")
-    assert "lambda mouse_event, key=entry.identifier: self._toggle_card(key)" in source
+    assert "lambda mouse_event, key=entry.identifier: self._handle_card_mouse_event(mouse_event, key)" in source
+    assert "MouseEventType.MOUSE_UP" in source
     assert "lambda app, mouse_event, key=entry.identifier" not in source
 
 
@@ -311,4 +316,238 @@ def test_terminal_app_focuses_input_area_window_in_layout(tmp_path: Path, monkey
     app = TerminalCodeApp(tmp_path)
 
     assert app.application.layout.current_window is app.input_area.window
+
+
+def test_transcript_cards_toggle_only_on_mouse_up_not_hover():
+    from prompt_toolkit.mouse_events import MouseEventType
+
+    entry = DisplayEntry("reasoning", content="Reasoning")
+    app = object.__new__(TerminalCodeApp)
+    app._entries = [entry]
+    app.application = SimpleNamespace(invalidate=lambda: None)
+
+    app._handle_card_mouse_event(SimpleNamespace(event_type=MouseEventType.MOUSE_MOVE), entry.identifier)
+    assert entry.expanded is False
+
+    app._handle_card_mouse_event(SimpleNamespace(event_type=MouseEventType.MOUSE_DOWN), entry.identifier)
+    assert entry.expanded is False
+
+    app._handle_card_mouse_event(SimpleNamespace(event_type=MouseEventType.MOUSE_UP), entry.identifier)
+    assert entry.expanded is True
+
+
+def test_slash_command_completer_suggests_commands_and_arguments():
+    from prompt_toolkit.document import Document
+
+    completer = SlashCommandCompleter()
+
+    commands = list(completer.get_completions(Document("/mo"), None))
+    assert any(item.display_text == "/mode" for item in commands)
+
+    modes = list(completer.get_completions(Document("/mode b"), None))
+    assert [(item.text, item.display_text) for item in modes] == [("uild", "build")]
+
+    settings = list(completer.get_completions(Document("/settings mem"), None))
+    assert any(item.display_text == "memory" for item in settings)
+
+    values = list(completer.get_completions(Document("/settings memory o"), None))
+    assert {item.display_text for item in values} == {"on", "off"}
+
+
+def test_bridge_sdk_trace_callback_forwards_tool_events_to_terminal():
+    captured = {}
+    emitted = []
+
+    class FakeClient:
+        def agent(self, **kwargs):
+            captured.update(kwargs)
+            return SimpleNamespace()
+
+    bridge = object.__new__(AgentBridge)
+    bridge.client = FakeClient()
+    bridge.settings = CodeSettings()
+    bridge._workspace_tools = lambda: []
+    bridge.emit = emitted.append
+
+    AgentBridge._create_agent(bridge)
+    event = AgentEvent("tool_call_started", {"call_id": "call-1", "name": "read_file"})
+    captured["event_callback"](event)
+
+    assert emitted[0]["type"] == "agent_event"
+    assert emitted[0]["event"] is event
+
+
+def test_terminal_receives_sdk_tool_events_and_splits_reasoning_at_tool_boundaries():
+    first_reasoning = DisplayEntry("reasoning", content="Inspect files")
+    app = object.__new__(TerminalCodeApp)
+    app._entries = [first_reasoning]
+    app._tool_entries = {}
+    app._current_text = DisplayEntry("assistant", content="Searching")
+    app._current_reasoning = first_reasoning
+
+    app._handle_bridge_event({
+        "type": "agent_event",
+        "event": AgentEvent(
+            "tool_call_started",
+            {"call_id": "call-1", "name": "list_files"},
+        ),
+    })
+
+    assert app._current_reasoning is None
+    tool_entry = app._tool_entries["call-1"]
+    assert tool_entry.label == "list_files"
+    assert tool_entry.state == "RUNNING"
+
+    app._handle_sdk_event(
+        AgentEvent(
+            "tool_call_completed",
+            {"call_id": "call-1", "success": True, "duration_ms": 12},
+        )
+    )
+    assert tool_entry.state == "DONE"
+    assert tool_entry.duration_ms == 12
+
+    app._handle_sdk_event(StreamEvent("reasoning", {}, reasoning="Review results"))
+    assert app._current_reasoning is not None
+    assert app._current_reasoning is not first_reasoning
+    assert app._current_reasoning.content == "Review results"
+
+
+def test_core_tool_surface_has_ten_tools_and_execution_is_on_demand():
+    source = (Path(__file__).parents[1] / "src" / "arc" / "code" / "terminal" / "bridge.py").read_text(encoding="utf-8")
+    assert '"request_capability"' in source
+    assert '"run_command", "start_process", "process_status", "process_output"' in source
+    assert "self._activated_capabilities" in source
+    assert "event_callback=self._emit_agent_event" in source
+    assert "request_permission," not in source
+
+
+def test_execute_capability_is_available_in_build_but_blocked_in_plan():
+    bridge = object.__new__(AgentBridge)
+    bridge.settings = CodeSettings(mode="build")
+    bridge._capability_tools = {"execute": ["run_command", "start_process"]}
+    bridge._activated_capabilities = set()
+    emitted = []
+    calls = []
+    bridge.emit = emitted.append
+    bridge._apply_feature_settings = lambda: calls.append("apply")
+
+    result = AgentBridge._activate_capability(bridge, "execute")
+    assert result == {
+        "ok": True,
+        "capability": "execute",
+        "enabled_tools": ["run_command", "start_process"],
+    }
+    assert bridge._activated_capabilities == {"execute"}
+    assert calls == ["apply"]
+
+    bridge.settings.mode = "plan"
+    blocked = AgentBridge._activate_capability(bridge, "execute")
+    assert blocked["blocked"] is True
+    assert calls == ["apply"]
+
+
+def test_shell_and_network_prompts_are_triggered_by_the_tool_not_a_permission_tool(tmp_path):
+    bridge = object.__new__(AgentBridge)
+    bridge.workspace = tmp_path
+    bridge.settings = CodeSettings(mode="build")
+    bridge._shell_allowed = False
+    bridge._network_allowed = False
+    permission_requests = []
+
+    def request_permission(permission, reason):
+        permission_requests.append((permission, reason))
+        return False
+
+    bridge._request_permission = request_permission
+    registered = AgentBridge._workspace_tools(bridge)
+    names = [getattr(item, "__arc_v2_tool__").name for item in registered]
+    assert "request_permission" not in names
+    assert "request_capability" in names
+
+    run_command = next(item for item in registered if getattr(item, "__arc_v2_tool__").name == "run_command")
+    denied_shell = run_command("pytest -q")
+    assert denied_shell["denied"] is True
+    assert permission_requests[0][0] == "shell"
+
+    bridge._shell_allowed = True
+    permission_requests.clear()
+    denied_network_command = run_command("python -m pip install sample-package")
+    assert denied_network_command["denied"] is True
+    assert permission_requests[0][0] == "network"
+
+    permission_requests.clear()
+    denied_network = AgentBridge._browser_inspect(bridge, "https://example.com")
+    assert denied_network["denied"] is True
+    assert permission_requests[0][0] == "network"
+
+
+def test_terminal_header_is_compact_and_does_not_expose_implementation_stack():
+    app = object.__new__(TerminalCodeApp)
+    app.workspace = Path("/workspace/Downloads")
+    app.settings = CodeSettings(mode="build")
+
+    header = "".join(fragment[1] for fragment in app._render_header())
+    assert "ARC CODE" in header
+    assert "Downloads" in header
+    assert "BUILD" in header
+    assert "prompt_toolkit" not in header
+    assert "Rich" not in header
+    assert header.count("·") == 0
+
+def test_initial_model_tool_surface_is_limited_to_ten_core_tools():
+    available = []
+
+    class FakeAgent:
+        def __init__(self):
+            self.tools = {}
+            self.memory_enabled = False
+            self.notes = SimpleNamespace(reminder_interval=0)
+
+        def set_available_tools(self, names):
+            available[:] = list(names)
+
+    bridge = object.__new__(AgentBridge)
+    bridge.settings = CodeSettings(memory_enabled=False, notes_enabled=False)
+    bridge._activated_capabilities = set()
+    bridge._base_tools = [
+        "list_files", "read_file", "search_text", "write_file", "edit_file",
+        "git_status", "git_diff", "browser_inspect", "ask_user",
+        "request_capability",
+    ]
+    bridge._capability_tools = {
+        "execute": ["run_command", "start_process"],
+        "memory": ["memory"],
+        "notes": ["notes"],
+    }
+    bridge.agent = FakeAgent()
+
+    AgentBridge._apply_feature_settings(bridge)
+
+    assert len(available) == 10
+    assert "request_capability" in available
+    assert "run_command" not in available
+    assert "memory" not in available
+    assert "notes" not in available
+
+    bridge.settings.mode = "plan"
+    bridge._activated_capabilities.add("execute")
+    AgentBridge._apply_feature_settings(bridge)
+    assert "run_command" not in available
+
+
+def test_network_command_detection_covers_common_package_and_http_commands():
+    needs_network = (
+        "curl https://example.com",
+        "git clone https://github.com/example/project.git",
+        "python -m pip install requests",
+        "uv sync",
+        "npm install",
+        "cargo add serde",
+    )
+    for command in needs_network:
+        assert AgentBridge._command_requires_network(command), command
+
+    assert not AgentBridge._command_requires_network("pytest -q")
+    assert not AgentBridge._command_requires_network("python -m compileall src")
 

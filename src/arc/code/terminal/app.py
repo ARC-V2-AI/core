@@ -27,6 +27,7 @@ from typing import Any
 from urllib.parse import unquote, urlparse
 
 from prompt_toolkit.application import Application
+from prompt_toolkit.completion import Completer, Completion
 from prompt_toolkit.formatted_text import ANSI, to_formatted_text
 from prompt_toolkit.input.vt100 import Vt100Input, raw_mode
 from prompt_toolkit.key_binding import KeyBindings
@@ -34,6 +35,7 @@ from prompt_toolkit.layout import HSplit, Layout, Window
 from prompt_toolkit.layout.controls import FormattedTextControl
 from prompt_toolkit.layout.dimension import Dimension
 from prompt_toolkit.layout.scrollable_pane import ScrollablePane
+from prompt_toolkit.mouse_events import MouseEventType
 from prompt_toolkit.styles import Style
 from prompt_toolkit.widgets import TextArea
 from rich.console import Console
@@ -43,6 +45,87 @@ from arc_v2_inference_client import AgentEvent, StreamEvent
 from arc.code.workspace import is_sensitive_path
 from .bridge import AgentBridge, Interaction
 from .settings import CodeSettings
+
+
+
+
+class SlashCommandCompleter(Completer):
+    """Context-aware completion for ARC Code slash commands and their options."""
+
+    COMMANDS = {
+        "/help": "Show command help",
+        "/settings": "Open or change settings",
+        "/mode": "Set plan, build or auto mode",
+        "/thinking": "Set model thinking effort",
+        "/tools": "List active and available tools",
+        "/status": "Show session and permission status",
+        "/compact": "Compact the current context",
+        "/attach": "Attach a workspace file",
+        "/voice": "Start or stop voice recording",
+        "/clear": "Clear the current conversation",
+        "/exit": "Exit ARC Code",
+        "/quit": "Exit ARC Code",
+    }
+    VALUES = {
+        "/mode": [("plan", "Read-only planning"), ("build", "Edit and execute with approval"), ("auto", "Autonomous workspace work")],
+        "/thinking": [(value, f"{value.title()} reasoning effort") for value in ("auto", "none", "low", "medium", "high")],
+        "/settings": [(value, "Change this setting") for value in ("memory", "notes", "mouse", "voice_mode", "voice_key", "voice_language")],
+    }
+    SETTING_VALUES = {
+        "memory": ["on", "off"],
+        "notes": ["on", "off"],
+        "mouse": ["on", "off"],
+        "voice_mode": ["toggle", "press"],
+        "voice_language": ["de", "en", "auto"],
+    }
+
+    def get_completions(self, document, complete_event):
+        text = document.text_before_cursor.rsplit("\n", 1)[-1]
+        if not text.startswith("/"):
+            return
+
+        if " " not in text:
+            prefix = text.casefold()
+            for command, description in self.COMMANDS.items():
+                if command.startswith(prefix):
+                    yield Completion(
+                        command[len(text):],
+                        start_position=-len(text),
+                        display=command,
+                        display_meta=description,
+                    )
+            return
+
+        parts = text.split()
+        command = parts[0].casefold()
+        if command not in self.VALUES:
+            return
+
+        if command == "/settings":
+            # While the first argument is being typed, complete setting names.
+            # Once a setting and a space exist, complete that setting's values.
+            if len(parts) == 1 or (len(parts) == 2 and not text.endswith(" ")):
+                prefix = parts[-1].casefold() if len(parts) == 2 else ""
+                options = self.VALUES[command]
+            else:
+                setting = parts[1].casefold() if len(parts) > 1 else ""
+                options = self.SETTING_VALUES.get(setting, [])
+                if setting == "voice_key":
+                    return
+                prefix = "" if text.endswith(" ") else parts[-1].casefold()
+        else:
+            prefix = "" if text.endswith(" ") else parts[-1].casefold()
+            options = self.VALUES[command]
+
+        for item in options:
+            value, description = item if isinstance(item, tuple) else (item, "")
+            if value.startswith(prefix):
+                yield Completion(
+                    value[len(prefix):],
+                    start_position=-len(prefix),
+                    display=value,
+                    display_meta=description,
+                )
 
 
 class KittyVoiceInput(Vt100Input):
@@ -272,6 +355,8 @@ class TerminalCodeApp:
             scrollbar=False,
             wrap_lines=True,
             style="class:input",
+            completer=SlashCommandCompleter(),
+            complete_while_typing=True,
         )
         self.key_bindings = self._build_key_bindings()
         self.output_control = FormattedTextControl(self._render_transcript, focusable=True)
@@ -330,6 +415,17 @@ class TerminalCodeApp:
         def _submit(event) -> None:
             self._handle_input(self.input_area.text)
 
+        @bindings.add("tab")
+        def _complete_or_indent(event) -> None:
+            buffer = event.current_buffer
+            state = buffer.complete_state
+            if state is not None and state.current_completion is not None:
+                buffer.apply_completion(state.current_completion)
+            elif self.input_area.text.startswith("/"):
+                buffer.start_completion(select_first=True)
+            else:
+                buffer.insert_text("    ")
+
         @bindings.add("c-j")
         def _newline(event) -> None:
             self.input_area.buffer.insert_text("\n")
@@ -379,7 +475,7 @@ class TerminalCodeApp:
         @bindings.add("up")
         def _history_up(event) -> None:
             if not self.input_area.text:
-                event.app.layout.focus(self.input_area)
+                event.app.layout.focus(self.input_area.window)
                 return
             event.current_buffer.cursor_up()
 
@@ -414,15 +510,6 @@ class TerminalCodeApp:
                 self._add_warning(
                     "This terminal does not report Kitty key-release events; using toggle recording instead."
                 )
-        self._add_info(
-            "ARC Code · prompt_toolkit + Rich · Inference Client SDK\n"
-            f"Workspace: {self.workspace}"
-        )
-        self._add_info(
-            "Memory " + ("ON" if self.settings.memory_enabled else "OFF")
-            + " · Notes " + ("ON" if self.settings.notes_enabled else "OFF")
-            + " · Ctrl+R voice · /help for commands"
-        )
         pump = asyncio.create_task(self._event_pump())
         try:
             await self.application.run_async()
@@ -497,7 +584,9 @@ class TerminalCodeApp:
 
     def _handle_bridge_event(self, event: dict[str, Any]) -> None:
         kind = event.get("type")
-        if kind == "warning":
+        if kind == "agent_event":
+            self._handle_sdk_event(event.get("event"))
+        elif kind == "warning":
             self._add_warning(str(event.get("message", "Warning")))
         elif kind == "info":
             self._add_info(str(event.get("message", "")))
@@ -513,6 +602,8 @@ class TerminalCodeApp:
     def _handle_sdk_event(self, event: Any) -> None:
         if isinstance(event, StreamEvent):
             if event.text:
+                # A response-text segment closes the preceding reasoning block.
+                self._current_reasoning = None
                 if self._current_text is None:
                     self._current_text = DisplayEntry("assistant")
                     self._entries.append(self._current_text)
@@ -535,6 +626,10 @@ class TerminalCodeApp:
             return
         data = dict(event.data or {})
         if event.type == "tool_call_started":
+            # Tool boundaries split reasoning into distinct, independently
+            # collapsible blocks instead of one transcript-wide paragraph.
+            self._current_reasoning = None
+            self._current_text = None
             call_id = str(data.get("call_id") or uuid.uuid4().hex)
             entry = self._tool_entries.get(call_id)
             if entry is None:
@@ -559,9 +654,13 @@ class TerminalCodeApp:
             call_id = str(data.get("call_id") or "")
             entry = self._tool_entries.get(call_id)
             if entry is not None:
-                entry.state = "DONE" if data.get("success") else "FAILED"
+                success = bool(data.get("success", not data.get("has_error", False)))
+                entry.state = "DONE" if success else "FAILED"
                 entry.result = data.get("result")
-                entry.error = str(data.get("error")) if data.get("error") else None
+                if data.get("error"):
+                    entry.error = str(data.get("error"))
+                elif data.get("has_error"):
+                    entry.error = "Tool execution failed. See the agent response for details."
                 entry.duration_ms = data.get("duration_ms")
         elif event.type == "tool_call_incomplete":
             self._add_warning("Tool call was incomplete; the SDK is recovering the request.")
@@ -622,6 +721,11 @@ class TerminalCodeApp:
                 self.application.invalidate()
                 return
 
+    def _handle_card_mouse_event(self, mouse_event: Any, identifier: str) -> None:
+        """Toggle a transcript card on mouse-up, never on hover or mouse-down."""
+        if getattr(mouse_event, "event_type", None) == MouseEventType.MOUSE_UP:
+            self._toggle_card(identifier)
+
     def _rich_fragments(self, text: str) -> list[tuple[str, str]]:
         if not text:
             return []
@@ -660,25 +764,32 @@ class TerminalCodeApp:
                 fragments.extend(self._rich_fragments(entry.content))
                 fragments.append(("", "\n"))
             elif entry.kind == "reasoning":
-                arrow = "▾" if entry.expanded else "▸"
                 fragments.append((
                     "class:reasoning",
-                    f"\n{arrow} Model reasoning ({len(entry.content)} chars) · click to expand",
-                    lambda mouse_event, key=entry.identifier: self._toggle_card(key),
+                    f"\nModel reasoning  {len(entry.content)} chars",
+                    lambda mouse_event, key=entry.identifier: self._handle_card_mouse_event(mouse_event, key),
                 ))
                 if entry.expanded:
                     fragments.extend([("", "\n"), *self._rich_fragments(entry.content), ("", "\n")])
             elif entry.kind == "tool":
-                arrow = "▾" if entry.expanded else "▸"
                 style = "class:tool-failed" if entry.state == "FAILED" else (
                     "class:tool-done" if entry.state == "DONE" else "class:tool"
                 )
-                duration = f" · {entry.duration_ms:.0f} ms" if entry.duration_ms is not None else ""
-                fragments.append((
+                duration = f"  {entry.duration_ms:.0f} ms" if entry.duration_ms is not None else ""
+                tool_has_details = (
+                    entry.arguments is not None or entry.result is not None or entry.error is not None
+                )
+                tool_fragment = (
                     style,
-                    f"\n{arrow} {entry.label} · {entry.state}{duration} · click to expand",
-                    lambda mouse_event, key=entry.identifier: self._toggle_card(key),
-                ))
+                    f"\n{entry.label}  {entry.state}{duration}",
+                )
+                if tool_has_details:
+                    fragments.append((
+                        *tool_fragment,
+                        lambda mouse_event, key=entry.identifier: self._handle_card_mouse_event(mouse_event, key),
+                    ))
+                else:
+                    fragments.append(tool_fragment)
                 if entry.expanded:
                     if entry.arguments is not None:
                         fragments.extend([("class:muted", "\n  ARGUMENTS\n"), ("", self._render_json(entry.arguments) + "\n")])
@@ -695,13 +806,10 @@ class TerminalCodeApp:
         return fragments
 
     def _render_header(self):
-        mode = self.settings.mode.upper()
-        memory = "MEM" if self.settings.memory_enabled else "MEM OFF"
-        notes = "NOTES" if self.settings.notes_enabled else "NOTES OFF"
         return [
             ("class:header", " ARC CODE "),
-            ("class:muted", f"· {self.workspace.name}"),
-            ("class:muted", f" · {mode} · {self.settings.thinking.upper()} · {memory} · {notes}"),
+            ("class:muted", f"  {self.workspace.name}  "),
+            ("class:tool", self.settings.mode.upper()),
         ]
 
     def _render_interaction(self):
@@ -725,9 +833,9 @@ class TerminalCodeApp:
     def _render_status(self):
         if self._recording is not None and self._recording.poll() is None:
             elapsed = max(0, int(time.monotonic() - self._recording_started))
-            left = f"● REC {elapsed // 60:02d}:{elapsed % 60:02d}"
+            left = f"REC {elapsed // 60:02d}:{elapsed % 60:02d}"
         elif self._transcribing:
-            left = "Transcribing voice…"
+            left = "Transcribing voice"
         elif self._pending_interaction:
             left = "Waiting for your decision"
         elif self._busy:
@@ -738,14 +846,18 @@ class TerminalCodeApp:
             context = "CTX —"
         else:
             percentage = int(self._context_prompt / max(1, self._context_window) * 100)
-            context = f"CTX {self._context_prompt:,}/{self._context_window:,} · {percentage}%"
-        permissions = "SHELL ON" if self._permissions["shell"] else "SHELL OFF"
-        network = "NET ON" if self._permissions["network"] else "NET OFF"
+            context = f"CTX {self._context_prompt:,}/{self._context_window:,} {percentage}%"
+        permissions = (
+            f"SHELL {'ON' if self._permissions['shell'] else 'OFF'}"
+            f"  NET {'ON' if self._permissions['network'] else 'OFF'}"
+        )
+        navigation = "PageUp scroll  End latest" if self.transcript_pane.follow_latest else "New output paused  End latest"
+        voice = f"{self._voice_key.upper()} voice"
         return [
-            ("class:recording" if left.startswith("● REC") else "class:status", f" {left} "),
-            ("class:muted", "· "),
-            ("class:status", f"{context} · {permissions} · {network} · {self._voice_key.upper()} voice "),
-            ("class:muted", "· PageUp scroll · End latest" if self.transcript_pane.follow_latest else "· New output paused · End latest"),
+            (
+                "class:recording" if left.startswith("REC") else "class:status",
+                f" {left}   {context}   {permissions}   {voice}   {navigation} ",
+            )
         ]
 
     def _handle_input(self, raw: str) -> None:
@@ -969,14 +1081,31 @@ class TerminalCodeApp:
             self._handle_settings(args)
         elif name == "/tools":
             active = set(self.bridge.agent.available_tool_names)
-            lines = ["Available ARC Code tools:"]
+            capability_for_tool = {
+                tool_name: capability
+                for capability, names in self.bridge._capability_tools.items()
+                for tool_name in names
+            }
+            lines = ["Core tools"]
+            for tool_name in self.bridge._base_tools:
+                lines.append(f"  {tool_name:<24} LOADED")
+            lines.append("On-demand tools")
             for tool_name in self.bridge.agent.tools:
-                state = "LOADED" if tool_name in active else "REGISTERED · NOT EXPOSED"
-                if tool_name == "run_command" and not self._permissions["shell"]:
-                    state = "LOADED · SHELL PERMISSION REQUIRED"
-                if tool_name == "install_dependency" and not self._permissions["network"]:
-                    state = "LOADED · SHELL + NETWORK PERMISSION REQUIRED"
+                if tool_name in self.bridge._base_tools:
+                    continue
+                capability = capability_for_tool.get(tool_name)
+                if tool_name in active:
+                    state = "LOADED"
+                elif capability:
+                    state = f"ON REQUEST · {capability}"
+                else:
+                    state = "REGISTERED"
+                if tool_name == "run_command" and tool_name in active and not self._permissions["shell"]:
+                    state = "LOADED · SHELL PROMPT ON USE"
+                if tool_name == "install_dependency" and tool_name in active and not self._permissions["network"]:
+                    state = "LOADED · SHELL + NETWORK PROMPT ON USE"
                 lines.append(f"  {tool_name:<24} {state}")
+            lines.append("browser_inspect is loaded; external URLs trigger a Network prompt.")
             self._add_info("\n".join(lines))
         elif name == "/status":
             self._add_info(

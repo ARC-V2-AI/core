@@ -222,3 +222,38 @@ def test_network_sandbox_is_separate_and_does_not_close_existing_local_processes
     AgentBridge._recreate_sandbox(bridge)
     assert isolated.closed is True
     assert networked.closed is True
+
+
+def test_kitty_voice_input_converts_ctrl_keydown_and_keyup():
+    from prompt_toolkit.input.vt100_parser import Vt100Parser
+
+    releases: list[bool] = []
+    voice_input = object.__new__(__import__(
+        "arc.code.terminal.app", fromlist=["KittyVoiceInput"]
+    ).KittyVoiceInput)
+    voice_input._pending_input = ""
+    voice_input._kitty_control_character = "\\x12"
+    voice_input._kitty_event_pattern = __import__("re").compile(
+        r"\\x1b\\[114;5:([123])u"
+    )
+    voice_input._on_voice_release = lambda: releases.append(True)
+    voice_input._buffer = []
+    voice_input.stdin_reader = SimpleNamespace(
+        read=lambda: "\\x1b[114;5:1u\\x1b[114;5:3u"
+    )
+    voice_input.vt100_parser = Vt100Parser(
+        lambda key_press: voice_input._buffer.append(key_press)
+    )
+
+    keys = voice_input.read_keys()
+
+    assert len(keys) == 1
+    assert keys[0].data == "\\x12"
+    assert releases == [True]
+
+
+def test_press_voice_setting_is_persistable_and_toggle_remains_default():
+    settings = CodeSettings()
+    assert settings.voice_mode == "toggle"
+    assert CodeSettings.update_value(settings, "voice_mode", "press") == "press"
+    assert settings.voice_mode == "press"

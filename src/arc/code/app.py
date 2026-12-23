@@ -1,18 +1,9 @@
-"""Textual coding-agent UI for the ARC V2 inference client.
+"""LEGACY / ABANDONED Textual ARC Code frontend.
 
-Run from this SDK repository:
-    uv sync --extra tui
-    uv run example.py --workspace ~/Projects/my-project
-
-The main agent owns its transcript locally. It can delegate one bounded task to
-an ephemeral subagent. Both use the same inference client and workspace tools;
-the runtime serializes inference and clears shared KV contents after each
-request. Subagent history is discarded when delegation returns.
-
-Workspace writes follow the selected approval policy. Work-only shell and
-process execution use the Inference Client's fail-closed Linux OS sandbox.
-Interactive Build-mode shell commands remain approval-gated and run with the
-user's OS permissions.
+This module is no longer launched by `arc code`. The maintained V1 terminal
+frontend lives in :mod:`arc.code.terminal.app` and uses prompt_toolkit + Rich.
+This file is retained temporarily as a reference and to keep legacy tests
+running during the migration. Do not add new features here.
 """
 
 from __future__ import annotations

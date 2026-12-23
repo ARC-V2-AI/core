@@ -26,5 +26,8 @@ jobs:
       - name: Install project and dependencies
         run: uv sync --no-progress
 
+      - name: Install legacy-only test dependency
+        run: uv pip install --python .venv/bin/python "textual>=1.0.0"
+
       - name: Run tests
         run: uv run pytest -q

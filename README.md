@@ -225,40 +225,46 @@ The `info` command displays the service ID, name, version, package, module, desc
 
 ### Coding Agent
 
-Launch the chat-first terminal coding agent in the current project or a selected workspace:
+Launch the terminal-first coding agent in the current project or a selected workspace:
 
 ```bash
 arc code
 arc code ~/Projects/my-project
 ```
 
-ARC Code uses the Inference Client SDK directly. The default **Auto · sandbox** mode edits only the selected workspace and runs shell/process tools in the SDK Bubblewrap sandbox. Routine file operations and ordinary commands do not trigger a model-based approval round-trip. Workspace path checks and sensitive-file protections remain active.
+The V1 terminal frontend is built with **prompt_toolkit + Rich**. It delegates agent orchestration, streaming, context budgeting and compaction, sessions, tool schemas, Memory, Notes, file processing and the Bubblewrap sandbox to the **ARC Inference Client SDK**. The terminal layer owns only input, rendering and interactive user decisions.
 
-The compact interface keeps the conversation and collapsible tool calls together. It asks whether to resume the previous saved session or start a new one. Assistant responses are rendered as Markdown, including readable code blocks.
+**Input and interaction**
+- Enter sends a prompt; Ctrl+J inserts a new line.
+- Dragging/pasting file paths into the terminal attaches the referenced files. `/attach PATH` is also available.
+- Ctrl+R toggles microphone recording by default. `/settings voice_mode press` enables press-and-hold on terminals supporting Kitty Keyboard Protocol key-release events; unsupported terminals fall back to toggle mode. The Runtime's local Moonshine provider transcribes the recording; the transcript is inserted for review and is not sent automatically.
+- Tool calls and model reasoning are collapsible; click their headers when mouse support is enabled.
+- Questions, dependency approvals and permission requests pause the agent until the user responds.
 
-Use **Attach file** to open the attachment picker. You can paste a path, drop a file onto the path field, or use the native Linux file chooser when `zenity` or `kdialog` is installed. Absolute paths outside the workspace are allowed for reading attachments; shell and file-write tools remain confined to the selected workspace.
+**Commands**
+- `/help` — list commands
+- `/settings` — interactive settings; `/settings memory off`, `/settings notes off`, `/settings voice_key c-r`, and `/settings voice_mode toggle` are also supported
+- `/mode plan|build|auto` — change execution mode
+- `/thinking auto|none|low|medium|high` — change reasoning effort
+- `/tools` — inspect the available SDK tool surface
+- `/status` — show mode, session and permission state
+- `/compact` — request SDK context compaction
+- `/attach PATH`, `/voice`, `/clear`, `/exit`
 
-Use **Record voice** to start microphone capture and **Stop** to transcribe with the Runtime's local Moonshine STT provider. The transcript is inserted into the normal prompt field and is not sent automatically, so you can edit it, add context, or delete it before sending. This is separate from attaching an audio file for general multimodal analysis.
+Memory and Notes are **enabled by default** and can be switched independently in `/settings`. Their persistence and tool behavior are owned by the Inference Client SDK.
 
-Tool strategy can be switched between:
-- **Native tools** — the model calls registered tools directly.
-- **Programmatic tools** — the model generates a Python tool program; the SDK validates it through Runtime and executes only registered tools.
-
-The coding tools include file read/write/edit, Git inspection, Bubblewrap shell and process management, plus localhost browser screenshots. Browser support is optional:
-
-```bash
-uv sync --extra browser
-uv run playwright install chromium
-```
-
-Network access inside the sandbox is off by default. The **Network** switch explicitly shares the host network for package downloads or local preview servers. Keep it off unless the task needs it.
+Shell and network permissions are off by default. Each is requested explicitly and applies only to the current ARC Code session. Dependency installation has its own allow/deny/Auto Review prompt; Auto Review can assess a package choice but cannot grant shell or network access.
 
 Execution modes:
-- **Auto · sandbox** edits the workspace without routine prompts and uses the SDK OS sandbox for shell/process execution.
-- **Ask before actions** asks before file writes and unsandboxed shell commands.
 - **Plan** is read-only.
+- **Build** can edit workspace files and asks for shell/network permission when needed.
+- **Auto** works autonomously within the selected workspace, but never bypasses explicit permission requests.
 
-ARC Code requires the `inference-runtime` and `memory` services. On first launch it offers to install missing services through ARC Forge. Install them manually with `arc install inference-runtime` and `arc install memory`.
+ARC Code requires the `inference-runtime` and `memory` services. On first launch it offers to install missing services through ARC Forge.
+
+### Legacy Textual frontend
+
+The former Textual-based interface in `src/arc/code/app.py` is **deprecated and abandoned**. It is not launched by `arc code` and receives no new features. It remains temporarily in the repository as a reference and for legacy regression tests while the prompt_toolkit frontend is stabilized.
 
 ---
 

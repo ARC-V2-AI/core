@@ -958,7 +958,7 @@ class CodingAgentApp(App[None]):
     #chat-scroll { height: 1fr; overflow-y: auto; }
     #conversation { height: 1fr; min-height: 8; border: none; padding: 0 1; scrollbar-gutter: stable; }
     #tool-calls-panel { height: auto; min-height: 1; max-height: 5; border: none; padding: 0 1; margin: 0; background: transparent; }
-    #tool-call-heading { display: flex; height: 1; min-height: 1; margin: 0 1; }
+    #tool-call-heading { height: 1; min-height: 1; margin: 0 1; }
     #tool-call-title { width: auto; color: #7dd3fc; text-style: bold; }
     #tool-call-count { width: 1fr; text-align: right; color: #64748b; }
     #tool-call-feed { height: auto; max-height: 3; overflow-y: auto; }
@@ -987,7 +987,8 @@ class CodingAgentApp(App[None]):
     #stream-header { height: 1; min-height: 1; align-vertical: middle; }
     #stream-marker { width: 2; color: #64748b; }
     #stream-status { width: 1fr; color: #9fb3cc; }
-    #context-indicator { width: auto; min-width: 16; max-width: 30; margin-left: auto; padding: 0 1; color: #93c5fd; text-style: bold; content-align: right middle; }
+    #context-indicator { width: auto; min-width: 16; max-width: 30; padding: 0 1; color: #93c5fd; text-style: bold; content-align: right middle; }
+    #context-spacer { width: 1fr; min-width: 0; height: 1; }
     #context-indicator.context-warning { color: #fbbf24; }
     #context-indicator.context-critical { color: #f87171; }
     #context-details-toggle { width: 12; min-width: 12; height: 3; min-height: 3; margin-left: 1; }
@@ -999,7 +1000,6 @@ class CodingAgentApp(App[None]):
         background: #18263a; color: #dce5f2;
     }
     #topbar Switch { width: 7; min-width: 6; height: 3; min-height: 3; }
-    #buttons #context-indicator { margin-left: auto; }
     #task-hud-tools-label { width: 12; height: 1; color: #7dd3fc; text-style: bold; }
     #attachment-row Button, #buttons Button {
         height: 1; min-height: 1; border: none; padding: 0 1;
@@ -1207,6 +1207,7 @@ class CodingAgentApp(App[None]):
                     yield Button("New session", id="clear")
                     yield Button("Refresh runtime", id="refresh")
                     yield Button("Quit", id="quit", variant="error")
+                    yield Static("", id="context-spacer")
                     yield Static("CTX —", id="context-indicator")
         # Hidden advanced settings are retained to keep token, context and
         # model controls available to power users without cluttering the chat.

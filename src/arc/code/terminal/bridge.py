@@ -132,6 +132,7 @@ class AgentBridge:
             "run_command", "install_dependency", "ask_user", "request_permission",
         ]
         self.agent = self._create_agent()
+        self.agent.notes.reminder_interval = 5 if self.settings.notes_enabled else 2_147_483_647
         self.session_id = self._load_session_id()
         if self.session_id:
             try:

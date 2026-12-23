@@ -359,7 +359,15 @@ class AgentBridge:
 
             lines = text_value.splitlines()
             total_lines = len(lines)
-            if start_line > max(1, total_lines):
+            if total_lines == 0:
+                return {
+                    "ok": True, "path": relative.as_posix(), "kind": kind, "mime": mime,
+                    "total_lines": 0, "start_line": 1, "end_line": 0,
+                    "returned_lines": 0, "next_start_line": None, "has_more": False,
+                    "line_numbers": True, "text": "", "truncated": False,
+                    "warnings": warnings,
+                }
+            if start_line > total_lines:
                 return {
                     "ok": False, "error": "line_out_of_range", "path": relative.as_posix(),
                     "start_line": start_line, "total_lines": total_lines,
@@ -397,7 +405,7 @@ class AgentBridge:
                 "next_start_line": actual_end + 1 if has_more else None,
                 "has_more": has_more,
                 "line_numbers": True,
-                "text": "\\n".join(excerpt),
+                "text": "\n".join(excerpt),
                 "truncated": has_more or long_lines_truncated,
                 "warnings": warnings,
             }

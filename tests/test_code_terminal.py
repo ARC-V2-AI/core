@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from arc.code.terminal.app import DisplayEntry, TerminalCodeApp
+from arc.code.terminal.app import DisplayEntry, KittyVoiceInput, TerminalCodeApp, TranscriptPane
 from arc.code.terminal.bridge import AgentBridge, Interaction
 from arc.code.terminal.settings import CodeSettings
 
@@ -228,9 +228,7 @@ def test_kitty_voice_input_converts_ctrl_keydown_and_keyup():
     from prompt_toolkit.input.vt100_parser import Vt100Parser
 
     releases: list[bool] = []
-    voice_input = object.__new__(__import__(
-        "arc.code.terminal.app", fromlist=["KittyVoiceInput"]
-    ).KittyVoiceInput)
+    voice_input = object.__new__(KittyVoiceInput)
     voice_input._pending_input = ""
     voice_input._kitty_control_character = "\\x12"
     voice_input._kitty_event_pattern = __import__("re").compile(
@@ -257,3 +255,22 @@ def test_press_voice_setting_is_persistable_and_toggle_remains_default():
     assert settings.voice_mode == "toggle"
     assert CodeSettings.update_value(settings, "voice_mode", "press") == "press"
     assert settings.voice_mode == "press"
+
+
+def test_transcript_scroll_follow_pauses_and_resumes():
+    pane = object.__new__(TranscriptPane)
+    pane.vertical_scroll = 60
+    pane.max_scroll = 120
+    pane.follow_latest = True
+
+    pane.scroll_page_up()
+    assert pane.follow_latest is False
+    assert pane.vertical_scroll == 50
+
+    pane.scroll_page_down()
+    assert pane.vertical_scroll == 60
+    assert pane.follow_latest is False
+
+    pane.scroll_to_latest()
+    assert pane.vertical_scroll == 120
+    assert pane.follow_latest is True

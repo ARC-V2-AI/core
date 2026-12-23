@@ -82,7 +82,7 @@ operation, but it can never grant shell or network permission.
 - Memory: enabled.
 - Notes: enabled.
 - Mouse interaction: enabled when supported by the terminal.
-- Voice: Ctrl+R toggle recording by default.
+- Voice: Ctrl+R toggle recording by default; optional press-to-record uses Kitty Keyboard Protocol key-release events and visibly falls back to toggle on unsupported terminals.
 - Shell: disabled until explicitly granted for the session.
 - Network: disabled until explicitly granted for the session.
 - Reasoning and tool details: collapsed by default.

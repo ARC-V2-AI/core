@@ -556,7 +556,7 @@ def test_read_file_returns_numbered_chunks_with_total_line_count_and_next_range(
     bridge = object.__new__(AgentBridge)
     bridge.workspace = tmp_path
     target = tmp_path / "large.txt"
-    target.write_text("\\n".join(f"line {number}" for number in range(1, 301)), encoding="utf-8")
+    target.write_text(chr(10).join(f"line {number}" for number in range(1, 301)), encoding="utf-8")
 
     tools = AgentBridge._workspace_tools(bridge)
     read_file = next(

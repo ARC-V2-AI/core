@@ -975,3 +975,25 @@ def test_wait_for_agent_idle_returns_after_runtime_owner_finishes_and_times_out(
     else:
         raise AssertionError("Expected bounded Runtime-idle wait to time out")
 
+
+
+def test_stale_early_task_phases_cannot_rewind_advanced_work() -> None:
+    from arc.code.task_progress import is_stale_task_phase
+
+    assert is_stale_task_phase("setup", "discover")
+    assert is_stale_task_phase("implement", "understand")
+    assert is_stale_task_phase("test", "discover")
+    assert is_stale_task_phase("verify", "understand")
+    assert is_stale_task_phase("finish", "discover")
+    assert not is_stale_task_phase("starting", "discover")
+    assert not is_stale_task_phase("discover", "understand")
+    # Test -> implement is a valid repair loop, not a stale callback.
+    assert not is_stale_task_phase("test", "implement")
+
+
+def test_all_task_phase_update_paths_use_stale_phase_guard() -> None:
+    source = (Path(__file__).parents[1] / "src" / "arc" / "code" / "app.py").read_text(encoding="utf-8")
+    assert "if is_stale_task_phase(self._current_task_phase, phase):" in source
+    assert "if is_stale_task_phase(self._current_task_phase, incoming_phase):" in source
+    assert "if not is_stale_task_phase(self._current_task_phase, incoming_phase):" in source
+

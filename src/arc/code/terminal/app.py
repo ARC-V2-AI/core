@@ -74,7 +74,12 @@ class KittyVoiceInput(Vt100Input):
             if event_type == "1":
                 self.vt100_parser.feed(self._kitty_control_character)
             elif event_type == "3":
-                self._on_voice_release()
+                # Defer the release callback until prompt_toolkit has processed
+                # all key-down events returned by this read_keys() call.
+                try:
+                    asyncio.get_running_loop().call_soon(self._on_voice_release)
+                except RuntimeError:
+                    self._on_voice_release()
             offset = match.end()
         self.vt100_parser.feed(data[offset:])
         result = self._buffer

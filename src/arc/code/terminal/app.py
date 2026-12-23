@@ -884,6 +884,7 @@ class TerminalCodeApp:
         aliases = {"memory": "memory_enabled", "notes": "notes_enabled", "mouse": "mouse_enabled"}
         key = aliases.get(key, key)
         try:
+            self._voice_binding_warning = None
             value = CodeSettings.update_value(self.settings, key, args[1])
             if key == "memory_enabled":
                 self.bridge.update_feature("memory", self.settings.memory_enabled)
@@ -891,11 +892,11 @@ class TerminalCodeApp:
                 self.bridge.update_feature("notes", self.settings.notes_enabled)
             elif key == "mouse_enabled":
                 self.application.mouse_support = self.settings.mouse_enabled
-            elif key in {"voice_key", "voice_mode"}:
-                self._voice_binding_warning = "Voice key/mode changes take effect after restarting arc code."
-            elif key == "voice_mode" and value == "press":
+            elif key == "voice_key":
+                self._voice_binding_warning = "Voice key changes take effect after restarting arc code."
+            elif key == "voice_mode":
                 self._voice_binding_warning = (
-                    "Press-to-record requires terminal key-release events; this terminal frontend currently supports toggle mode only."
+                    "Voice mode changes take effect after restarting arc code. Press mode uses Kitty Keyboard Protocol and falls back to toggle when unsupported."
                 )
             self.settings.save()
             self._settings_menu = False

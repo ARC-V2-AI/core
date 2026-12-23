@@ -92,6 +92,12 @@ def test_clicking_a_transcript_card_toggles_its_expanded_state():
     assert entry.expanded is False
 
 
+def test_clickable_transcript_fragments_use_prompt_toolkit_mouse_event_signature():
+    source = (Path(__file__).parents[1] / "src" / "arc" / "code" / "terminal" / "app.py").read_text(encoding="utf-8")
+    assert "lambda mouse_event, key=entry.identifier: self._toggle_card(key)" in source
+    assert "lambda app, mouse_event, key=entry.identifier" not in source
+
+
 def test_terminal_frontend_parses_dropped_paths_and_file_uris(tmp_path: Path):
     first = tmp_path / "first file.txt"
     second = tmp_path / "second.txt"

@@ -660,7 +660,7 @@ class TerminalCodeApp:
                 fragments.append((
                     "class:reasoning",
                     f"\n{arrow} Model reasoning ({len(entry.content)} chars) · click to expand",
-                    lambda app, mouse_event, key=entry.identifier: self._toggle_card(key),
+                    lambda mouse_event, key=entry.identifier: self._toggle_card(key),
                 ))
                 if entry.expanded:
                     fragments.extend([("", "\n"), *self._rich_fragments(entry.content), ("", "\n")])
@@ -673,7 +673,7 @@ class TerminalCodeApp:
                 fragments.append((
                     style,
                     f"\n{arrow} {entry.label} · {entry.state}{duration} · click to expand",
-                    lambda app, mouse_event, key=entry.identifier: self._toggle_card(key),
+                    lambda mouse_event, key=entry.identifier: self._toggle_card(key),
                 ))
                 if entry.expanded:
                     if entry.arguments is not None:

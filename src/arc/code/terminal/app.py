@@ -271,6 +271,7 @@ class TerminalCodeApp:
             prompt="› ",
             scrollbar=False,
             wrap_lines=True,
+            style="class:input",
         )
         self.key_bindings = self._build_key_bindings()
         self.output_control = FormattedTextControl(self._render_transcript, focusable=True)
@@ -291,11 +292,11 @@ class TerminalCodeApp:
             self.transcript_pane,
             Window(self.interaction_control, height=Dimension(min=0, preferred=5, max=9)),
             Window(height=1, char="─", style="class:separator"),
-            Window(self.input_area.control, height=Dimension(min=1, preferred=3, max=6), style="class:input"),
+            self.input_area.window,
             Window(self.status_control, height=1, style="class:status"),
         ])
         self.application: Application[Any] = Application(
-            layout=Layout(root, focused_element=self.input_area),
+            layout=Layout(root, focused_element=self.input_area.window),
             key_bindings=self.key_bindings,
             input=self._kitty_input,
             style=Style.from_dict({

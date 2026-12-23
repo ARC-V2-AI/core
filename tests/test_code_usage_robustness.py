@@ -10,6 +10,9 @@ def test_capture_usage_ignores_malformed_provider_token_metrics():
         def call_from_thread(self, *_args):
             pass
 
+        def _update_usage(self, *_args):
+            pass
+
     event = SimpleNamespace(data={"usage": {
         "prompt_tokens": "not-a-number",
         "completion_tokens": None,

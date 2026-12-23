@@ -863,11 +863,16 @@ def test_stream_status_does_not_read_nonexistent_static_renderable_property():
 
 def test_topbar_controls_have_readable_height_and_compact_responsive_layout():
     source = (Path(__file__).parents[1] / "src" / "arc" / "code" / "app.py").read_text(encoding="utf-8")
+    assert "#topbar { height: 4; min-height: 4;" in source
     assert "#topbar Select { height: 3; min-height: 3;" in source
+    assert "#topbar SelectCurrent > Static#label" not in source
+    assert "#topbar SelectCurrent Static#label { color: #dce5f2;" in source
     assert "#topbar Button {" in source
     assert 'HORIZONTAL_BREAKPOINTS = [(0, "-normal"), (100, "-wide"), (140, "-very-wide")]' in source
     assert "Screen.-wide #project-label" in source
     assert "Screen.-normal #settings-button" in source
+    assert "Screen.-normal #thinking-control" in source
+    assert "Screen.-normal #reasoning-control" in source
     assert "@media (max-width:" not in source
     assert "#allow-shell, #share-network { width: 7; min-width: 7; height: 3; min-height: 3;" in source
 
@@ -926,13 +931,13 @@ def test_core_marks_task_finished_only_after_a_nonempty_successful_result():
 
 
 
-def test_full_tool_access_panel_is_expandable_and_shows_all_loaded_tool_names():
+def test_full_tool_access_panel_is_removed_and_compact_capability_status_remains():
     source = (Path(__file__).parents[1] / "src" / "arc" / "code" / "app.py").read_text(encoding="utf-8")
-    assert 'title="Full tool access", id="tool-access-panel", collapsed=True' in source
-    assert 'id="tool-access-details"' in source
-    assert 'detail_lines = ["ALLOWED TOOLS"]' in source
-    assert '"LOADED CAPABILITIES · "' in source
-    assert '"BLOCKED"' in source
+    assert "Full tool access" not in source
+    assert "tool-access-panel" not in source
+    assert "tool-access-details" not in source
+    assert 'id="task-capability-status"' in source
+    assert 'self.query_one("#task-capability-status", Static).update(rendered)' in source
 
 
 
@@ -953,8 +958,13 @@ def test_arc_code_topbar_exposes_modes_thinking_and_reasoning_visibility() -> No
     assert '("Normal", "build")' in topbar
     assert '("Autonomous", "work")' in topbar
     assert '("Plan", "plan")' in topbar
-    assert '("Thinking · Off", "none")' in topbar
+    assert '("Off", "none")' in topbar
+    assert '("Medium", "medium")' in topbar
+    assert 'id="thinking-control"' in topbar
+    assert 'id="reasoning-effort-label"' in topbar
     assert 'id="reasoning-effort"' in topbar
+    assert 'id="reasoning-control"' in topbar
+    assert 'Static("Show model reasoning", id="reasoning-label")' in topbar
     assert 'id="show-reasoning"' in topbar
     assert 'id="settings-button"' in topbar
     assert 'id="tool-strategy"' not in topbar
@@ -1012,13 +1022,35 @@ def test_terminal_ui_layout_keeps_chat_flexible_and_chrome_compact() -> None:
     assert "#chat-scroll { height: 1fr; overflow-y: auto; }" in css
     assert "#conversation { height: 1fr; min-height: 8;" in css
     # Fixed chrome is deliberately compact, leaving room even in small terminal heights.
-    assert "#topbar { height: 3; min-height: 3;" in css
-    assert "#stream-panel { height: 2; min-height: 2; max-height: 2;" in css
+    assert "#topbar { height: 4; min-height: 4;" in css
+    assert "#stream-panel { height: 4; min-height: 4; max-height: 4;" in css
+    assert "#stream-header { height: 3; min-height: 3;" in css
+    assert "#context-details-toggle { width: 16; min-width: 15;" in css
+    assert "#compact-now { width: 16; min-width: 15;" in css
     assert "#task-hud { height: 3; min-height: 3; max-height: 3;" in css
     assert "#composer { height: auto; min-height: 6; max-height: 11;" in css
     assert "#prompt { height: 4; min-height: 3;" in css
     assert "#tool-calls-panel { height: auto; min-height: 1; max-height: 5;" in css
     assert "#context-indicator { width: auto; min-width: 16; max-width: 30;" in css
+
+
+
+def test_context_inspector_is_collapsed_by_default_and_has_readable_title():
+    source = (Path(__file__).parents[1] / "src" / "arc" / "code" / "app.py").read_text(encoding="utf-8")
+    assert 'with Collapsible(title="Context inspector", id="context-details-panel", collapsed=True)' in source
+    assert "#context-details-panel > CollapsibleTitle { height: 1; color: #e2e8f0;" in source
+    assert 'Button("Compact", id="compact-now")' in source
+    assert 'Button("Summarize", id="compact-now")' not in source
+
+
+def test_toolbar_select_previews_use_short_readable_labels():
+    source = (Path(__file__).parents[1] / "src" / "arc" / "code" / "app.py").read_text(encoding="utf-8")
+    topbar = source.split('with Horizontal(id="topbar"):', 1)[1].split('with Vertical(id="chat-scroll"):', 1)[0]
+    for label in ('("Auto", "auto")', '("Off", "none")', '("Low", "low")',
+                  '("Medium", "medium")', '("High", "high")'):
+        assert label in topbar
+    assert "Thinking · Medium" not in topbar
+    assert "Thinking · High" not in topbar
 
 
 def test_terminal_ui_has_unique_widget_ids_and_settings_can_shrink() -> None:
@@ -1078,7 +1110,10 @@ def test_arc_code_uses_gallery_widgets_for_interactive_terminal_workflows():
         assert widget in imports
     assert 'yield RichLog(id="conversation"' in source
     assert 'yield TextArea("", id="prompt"' in source
-    assert 'with Collapsible(title="Full tool access"' in source
+    assert 'with Collapsible(title="Context inspector", id="context-details-panel", collapsed=True)' in source
+    assert 'with Collapsible(title="Full tool access"' not in source
+    assert 'yield Static("Thinking", id="reasoning-effort-label")' in source
+    assert 'yield Static("Show model reasoning", id="reasoning-label")' in source
 
 
 def test_capability_map_prompts_proactive_activation_of_available_families() -> None:

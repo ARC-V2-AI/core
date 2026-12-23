@@ -4550,12 +4550,24 @@ class CodingAgentApp(App[None]):
         button.variant = "error"
         self._write_log("Listening… press Stop to transcribe into the prompt.", "#93c5fd")
 
+    def _wait_for_agent_idle(self, timeout: float = 600.0) -> None:
+        """Wait off the UI thread until the current agent turn releases Runtime."""
+        deadline = time.monotonic() + max(0.0, float(timeout))
+        while self._busy and time.monotonic() < deadline:
+            time.sleep(0.1)
+        if self._busy:
+            raise TimeoutError(
+                "ARC Code is still using the Runtime. The recording was preserved; "
+                "transcription can be retried after the current task finishes."
+            )
+
     @work(thread=True, exclusive=True, group="voice")
     def _stop_voice_recording_worker(self) -> None:
         process = self._voice_recording
         path = self._voice_recording_path
         self._voice_recording = None
         self._voice_recording_path = None
+        preserve_audio = False
         try:
             if process is not None and process.poll() is None:
                 process.send_signal(signal.SIGINT)
@@ -4571,6 +4583,27 @@ class CodingAgentApp(App[None]):
                     "#fca5a5",
                 )
                 return
+            if self._busy:
+                self.call_from_thread(
+                    self._set_stream_status,
+                    "Voice saved · waiting for the active task before transcription",
+                    "WAITING",
+                )
+                self.call_from_thread(
+                    self._write_log,
+                    "Voice transcription queued locally; recording is safe while the agent is busy.",
+                    "#93c5fd",
+                )
+                try:
+                    self._wait_for_agent_idle()
+                except TimeoutError as exc:
+                    preserve_audio = True
+                    self.call_from_thread(
+                        self._write_log,
+                        f"{exc} Audio file: {path}",
+                        "#fbbf24",
+                    )
+                    return
             if self.client is None:
                 raise RuntimeError("Inference Client is not initialized.")
             self.call_from_thread(
@@ -4601,7 +4634,7 @@ class CodingAgentApp(App[None]):
                 "#fca5a5",
             )
         finally:
-            if path is not None:
+            if path is not None and not preserve_audio:
                 try:
                     path.unlink(missing_ok=True)
                 except OSError:

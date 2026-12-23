@@ -7,6 +7,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from arc_v2_inference_client import AgentEvent, StreamEvent
+
 from arc.code.terminal.app import (
     DisplayEntry, KittyVoiceInput, SlashCommandCompleter, TerminalCodeApp, TranscriptPane,
 )

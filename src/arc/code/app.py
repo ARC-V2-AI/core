@@ -69,7 +69,7 @@ from arc.code.capabilities import (
     infer_initial_capabilities, rank_capability_scores,
 )
 from arc.code.skills import format_skill_guidance, select_skills
-from arc.code.memory_context import load_task_memory_context, save_explicit_memory
+from arc.code.memory_context import _records as normalize_memory_records, load_task_memory_context, save_explicit_memory
 from arc.code.task_progress import format_capability_status, format_task_phase, phase_for_tool
 from arc.code.ui_protocol import normalize_plan_ui_spec
 from arc.code.workspace import (
@@ -2915,9 +2915,7 @@ class CodingAgentApp(App[None]):
                             "ok": False,
                             "message": f"ARC Memory search failed for {scope}: {type(exc).__name__}: {str(exc)[:180]}",
                         }
-                    for row in rows:
-                        if not isinstance(row, dict):
-                            continue
+                    for row in normalize_memory_records(rows):
                         key = str(row.get("id") or (row.get("title"), row.get("content")))
                         if key in seen:
                             continue

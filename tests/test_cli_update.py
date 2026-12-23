@@ -119,7 +119,7 @@ def test_arc_update_upgrades_core_even_when_no_services_are_installed(monkeypatc
 
     cli_main.update()
 
-    assert calls == ["services", "core"]
+    assert calls == ["core", "services"]
 
 
 def test_runtime_sync_project_passes_upgrade_for_all_service_dependencies(

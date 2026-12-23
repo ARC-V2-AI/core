@@ -230,6 +230,7 @@ def test_kitty_voice_input_converts_ctrl_keydown_and_keyup():
     releases: list[bool] = []
     voice_input = object.__new__(KittyVoiceInput)
     voice_input._pending_input = ""
+    voice_input._kitty_partial = ""
     voice_input._kitty_voice_code = 114
     voice_input._kitty_voice_modifiers = 5
     voice_input._kitty_event_pattern = __import__("re").compile(

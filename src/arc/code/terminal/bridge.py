@@ -58,7 +58,13 @@ denied, do not retry the same operation or use an unsandboxed workaround.
 For dependencies, use install_dependency rather than arbitrary installation
 commands. The user can approve directly, deny, or request Auto Review. Auto
 Review is a separate reviewer agent and applies only to the dependency choice;
-the user still separately controls shell and network permissions.
+the user still separately controls shell and network permissions. For missing
+browser support, use browser_inspect: ARC performs a preflight and offers to
+install Playwright plus managed Chromium after approval.
+
+Use start_process for long-running development servers; use process_status,
+process_output, wait_for_process and stop_process to manage them. Do not use
+run_command for servers that are expected to keep running.
 
 Plan mode is strictly read-only. Build mode may edit files in the selected
 workspace, but still requires shell/network permission. Auto mode may work
@@ -204,6 +210,7 @@ class AgentBridge:
             self.agent.memory_enabled = True
         else:
             self.agent.memory_enabled = False
+        self.agent.notes.reminder_interval = 5 if self.settings.notes_enabled else 2_147_483_647
         if self.settings.notes_enabled and "notes" not in self.agent.tools:
             self.agent.add_tools([make_notes_tool(self.agent.notes)])
         names = list(self._base_tools)
@@ -219,8 +226,6 @@ class AgentBridge:
             self.agent.memory_enabled = enabled
             if enabled and "memory" not in self.agent.tools:
                 self.agent.add_tools([make_memory_tool(self.client.memory)])
-            if enabled and not getattr(self.agent, "_memory_initialized", False):
-                self.agent.initialize()
         elif feature == "notes":
             self.settings.notes_enabled = enabled
             self.agent.notes.reminder_interval = 5 if enabled else 2_147_483_647
@@ -632,6 +637,8 @@ class AgentBridge:
             package: str, manager: Literal["pip", "npm"], reason: str
         ) -> dict[str, Any]:
             package = package.strip()
+            if self.settings.mode == "plan":
+                return {"ok": False, "denied": True, "message": "Plan mode is read-only."}
             if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,100}", package):
                 return {"ok": False, "error": "invalid_package_name"}
             decision = self._interact(
@@ -694,7 +701,7 @@ class AgentBridge:
             choices = tuple(str(item)[:100] for item in (options or [])[:8])
             answer = self._interact(
                 "question", "ARC needs your input", question[:1_200],
-                choices or ("reply", "cancel"),
+                choices,
                 detail=f"Default: {default}" if default else "",
             )
             if answer == "cancel":
@@ -801,6 +808,8 @@ class AgentBridge:
         try:
             from playwright.sync_api import sync_playwright
         except ImportError:
+            if self.settings.mode == "plan":
+                return {"ok": False, "available": False, "message": "Playwright is missing. Switch to Build or Auto to approve an installation."}
             if not self._approve_host_browser_install():
                 return {
                     "ok": False, "available": False,

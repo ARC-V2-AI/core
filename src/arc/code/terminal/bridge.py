@@ -133,7 +133,9 @@ class AgentBridge:
         self._base_tools = [
             "list_files", "read_file", "search_text", "write_file", "edit_file",
             "git_status", "git_diff", "browser_inspect", "run_command",
-            "install_dependency", "ask_user", "request_permission",
+            "start_process", "process_status", "process_output",
+            "stop_process", "wait_for_process", "install_dependency",
+            "ask_user", "request_permission",
         ]
         self.agent = self._create_agent()
         self.agent.notes.reminder_interval = 5 if self.settings.notes_enabled else 2_147_483_647
@@ -501,6 +503,118 @@ class AgentBridge:
             }
 
         @tool(
+            name="start_process",
+            description="Start a long-running command inside the SDK Bubblewrap sandbox. Requires explicit shell permission. Use for development servers; returns a process ID.",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "command": {"type": "string"},
+                    "cwd": {"type": "string", "default": "."},
+                },
+                "required": ["command"],
+                "additionalProperties": False,
+            },
+        )
+        def start_process(command: str, cwd: str = ".") -> dict[str, Any]:
+            if self.settings.mode == "plan":
+                return {"ok": False, "denied": True, "message": "Plan mode is read-only."}
+            if not self._shell_allowed and not self._request_permission(
+                "shell", f"Start this long-running process in the workspace sandbox:\n{command[:1_200]}"
+            ):
+                return {"ok": False, "denied": True, "message": "Shell permission was denied."}
+            try:
+                directory = resolve_workspace_path(self.workspace, cwd)
+                guest_cwd = "/workspace" if directory == self.workspace else "/workspace/" + directory.relative_to(self.workspace).as_posix()
+                info = self._get_sandbox().start_process(command, cwd=guest_cwd)
+                return {
+                    "ok": True, "process_id": info.process_id,
+                    "pid": info.pid, "command": command, "cwd": cwd,
+                }
+            except Exception as exc:
+                return {"ok": False, "error": type(exc).__name__, "message": str(exc)[:500]}
+
+        @tool(
+            name="process_status",
+            description="Check the status and elapsed time of a process started with start_process.",
+            parameters={
+                "type": "object",
+                "properties": {"process_id": {"type": "string"}},
+                "required": ["process_id"],
+                "additionalProperties": False,
+            },
+        )
+        def process_status(process_id: str) -> dict[str, Any]:
+            try:
+                return {"ok": True, **self._get_sandbox().process_status(process_id)}
+            except Exception as exc:
+                return {"ok": False, "error": type(exc).__name__, "message": str(exc)[:300]}
+
+        @tool(
+            name="process_output",
+            description="Read the latest stdout and stderr of a process started with start_process.",
+            parameters={
+                "type": "object",
+                "properties": {"process_id": {"type": "string"}},
+                "required": ["process_id"],
+                "additionalProperties": False,
+            },
+        )
+        def process_output(process_id: str) -> dict[str, Any]:
+            try:
+                stdout, stderr = self._get_sandbox().process_output(process_id)
+                return {"ok": True, "stdout": stdout[-8_000:], "stderr": stderr[-8_000:]}
+            except Exception as exc:
+                return {"ok": False, "error": type(exc).__name__, "message": str(exc)[:300]}
+
+        @tool(
+            name="stop_process",
+            description="Stop a long-running sandbox process started with start_process.",
+            parameters={
+                "type": "object",
+                "properties": {"process_id": {"type": "string"}},
+                "required": ["process_id"],
+                "additionalProperties": False,
+            },
+        )
+        def stop_process(process_id: str) -> dict[str, Any]:
+            try:
+                return {"ok": True, **self._get_sandbox().stop_process(process_id)}
+            except Exception as exc:
+                return {"ok": False, "error": type(exc).__name__, "message": str(exc)[:300]}
+
+        @tool(
+            name="wait_for_process",
+            description="Wait for a long-running sandbox process to finish or for a timeout, then return status and recent output.",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "process_id": {"type": "string"},
+                    "timeout_seconds": {"type": "integer", "minimum": 1, "maximum": 180},
+                },
+                "required": ["process_id"],
+                "additionalProperties": False,
+            },
+        )
+        def wait_for_process(process_id: str, timeout_seconds: int = 20) -> dict[str, Any]:
+            sandbox = self._get_sandbox()
+            deadline = time.monotonic() + max(1, min(int(timeout_seconds), 180))
+            while time.monotonic() < deadline:
+                try:
+                    status = sandbox.process_status(process_id)
+                except Exception as exc:
+                    return {"ok": False, "error": type(exc).__name__, "message": str(exc)[:300]}
+                if not status.get("running"):
+                    stdout, stderr = sandbox.process_output(process_id)
+                    return {"ok": True, "status": status, "stdout": stdout[-8_000:], "stderr": stderr[-8_000:]}
+                time.sleep(0.25)
+            stdout, stderr = sandbox.process_output(process_id)
+            return {
+                "ok": True, "timed_out": True,
+                "status": sandbox.process_status(process_id),
+                "stdout": stdout[-8_000:], "stderr": stderr[-8_000:],
+            }
+
+        @tool(
             name="install_dependency",
             description="Install one named Python or Node dependency. The user can approve, deny or request an isolated Auto Review. Shell and network permissions must still be granted explicitly.",
             parameters={
@@ -590,7 +704,8 @@ class AgentBridge:
         return [
             list_files, read_file, search_text, write_file, edit_file,
             git_status, git_diff, browser_inspect, request_permission,
-            run_command, install_dependency, ask_user,
+            run_command, start_process, process_status, process_output,
+            stop_process, wait_for_process, install_dependency, ask_user,
         ]
 
     def _run_readonly_git(self, arguments: list[str], *, output_limit: int = 8_000) -> dict[str, Any]:

@@ -923,13 +923,16 @@ class CodingAgentApp(App[None]):
     Screen { layers: default overlay; background: #0b1020; color: #dce5f2; }
     Header, Footer { background: #101827; }
     #main-pane { height: 1fr; padding: 0 1 1 1; border: round #26364a; background: #0d1425; }
-    #topbar { height: 3; min-height: 3; align-vertical: middle; padding: 0 1; }
+    #topbar { height: 4; min-height: 4; align-vertical: middle; padding: 0 1; }
     #project-label { width: 1fr; min-width: 8; color: #dce5f2; text-style: bold; content-align: left middle; }
     #settings-button { width: 12; min-width: 12; height: 3; min-height: 3; margin-right: 1; }
-    #execution-mode { width: 16; min-width: 14; height: 3; min-height: 3; }
-    #reasoning-effort { width: 19; min-width: 17; height: 3; min-height: 3; }
-    #reasoning-label { width: 10; min-width: 9; color: #dce5f2; content-align: left middle; }
-    #show-reasoning { width: 7; min-width: 6; height: 3; min-height: 3; }
+    #execution-mode { width: 18; min-width: 16; height: 3; min-height: 3; }
+    #thinking-control { width: 23; min-width: 22; height: 3; min-height: 3; align-vertical: middle; }
+    #reasoning-effort-label { width: 9; min-width: 9; height: 1; color: #dce5f2; text-style: bold; content-align: left middle; }
+    #reasoning-effort { width: 14; min-width: 13; height: 3; min-height: 3; }
+    #reasoning-control { width: 19; min-width: 18; height: 4; align-horizontal: center; align-vertical: middle; }
+    #reasoning-label { width: 1fr; height: 1; color: #dce5f2; text-style: bold; content-align: center middle; }
+    #show-reasoning { width: 12; min-width: 12; height: 3; min-height: 3; }
     #stop { display: none; min-width: 12; }
     #side-pane { display: none; }
     #settings-overlay-host { display: none; position: absolute; offset: 0 0; width: 100%; height: 100%; layer: overlay; align: center middle; background: #0b1020 78%; }
@@ -972,7 +975,9 @@ class CodingAgentApp(App[None]):
     .tool-call-card { height: auto; max-height: 3; margin-bottom: 0; padding: 0 1; border: none; }
     .tool-call-title { height: 1; min-height: 1; color: #d3a85c; }
     .tool-call-detail { height: auto; max-height: 4; overflow-y: auto; padding: 0 1; color: #aebccd; }
-    #stream-panel { height: 2; min-height: 2; max-height: 2; border: none; padding: 0 1; background: transparent; }
+    #stream-panel { height: 4; min-height: 4; max-height: 4; border: none; padding: 0 1; background: transparent; }
+    #stream-header { height: 3; min-height: 3; align-vertical: middle; }
+    #stream-status { width: 1fr; height: 3; color: #9fb3cc; content-align: left middle; }
     #current-event { height: 1; min-height: 1; padding: 0 3; color: #94a3b8; }
     #task-hud { height: 3; min-height: 3; max-height: 3; padding: 0 1; background: #101827; border: round #26364a; }
     #task-hud-main { height: 1; min-height: 1; }
@@ -981,25 +986,24 @@ class CodingAgentApp(App[None]):
     #task-hud-stage { width: 16; min-width: 12; height: 1; color: #7dd3fc; text-style: bold; content-align: right middle; }
     #task-capability-status { width: 1fr; height: 1; max-height: 1; color: #94a3b8; padding: 0 1; }
     #task-next-action { height: 1; color: #94a3b8; padding: 0 1; }
-    #tool-access-panel { height: auto; max-height: 10; margin: 0 1; }
-    #tool-access-details { height: auto; max-height: 8; color: #94a3b8; padding: 1 2; }
-
-    #stream-header { height: 1; min-height: 1; align-vertical: middle; }
     #stream-marker { width: 2; color: #64748b; }
-    #stream-status { width: 1fr; color: #9fb3cc; }
     #context-indicator { width: auto; min-width: 16; max-width: 30; padding: 0 1; color: #93c5fd; text-style: bold; content-align: right middle; }
     #context-spacer { width: 1fr; min-width: 0; height: 1; }
     #context-indicator.context-warning { color: #fbbf24; }
     #context-indicator.context-critical { color: #f87171; }
-    #context-details-toggle { width: 12; min-width: 12; height: 3; min-height: 3; margin-left: 1; }
+    #context-details-toggle { width: 16; min-width: 15; height: 3; min-height: 3; margin-left: 1; }
     #context-details-panel { height: auto; max-height: 10; margin: 0 1; padding: 1 2; border: round #26364a; }
-    #compact-now { width: 12; min-width: 12; height: 3; min-height: 3; margin-left: 1; }
-    #topbar Select { height: 3; min-height: 3; border: round #2c405b; padding: 0 1; background: #172338; }
+    #context-details-panel > CollapsibleTitle { height: 1; color: #e2e8f0; text-style: bold; padding: 0 1; }
+    #compact-now { width: 16; min-width: 15; height: 3; min-height: 3; margin-left: 1; }
+    #topbar Select { height: 3; min-height: 3; color: #dce5f2; background: #172338; }
+    #topbar Select > SelectCurrent { height: 3; border: round #2c405b; padding: 0 1; color: #dce5f2; background: #172338; }
+    #topbar SelectCurrent Static#label { color: #dce5f2; background: transparent; }
+    #topbar SelectCurrent .arrow { color: #94a3b8; }
     #topbar Button {
         height: 3; min-height: 3; border: round #31445d; padding: 0 1;
         background: #18263a; color: #dce5f2;
     }
-    #topbar Switch { width: 7; min-width: 6; height: 3; min-height: 3; }
+    #topbar Switch { width: 12; min-width: 12; height: 3; min-height: 3; }
     #task-hud-tools-label { width: 12; height: 1; color: #7dd3fc; text-style: bold; }
     #attachment-row Button, #buttons Button {
         height: 1; min-height: 1; border: none; padding: 0 1;
@@ -1009,23 +1013,28 @@ class CodingAgentApp(App[None]):
         border: none; text-style: bold; background: #263d58;
     }
     #execution-mode { width: 18; min-width: 16; }
+    #thinking-control { width: 23; min-width: 22; }
+    #reasoning-effort { width: 14; min-width: 13; }
+    #reasoning-control { width: 19; min-width: 18; }
     #tool-strategy { width: 16; min-width: 14; }
     #shell-label, #network-label { margin-left: 0; }
     #allow-shell, #share-network { width: 7; min-width: 7; height: 3; min-height: 3; }
     #context-details-value { height: auto; max-height: 5; color: #94a3b8; padding: 0 1; }
     /* Flat selectors are valid TCSS and scope responsive styles to the active Screen class. */
     Screen.-wide #project-label { width: 1fr; min-width: 5; }
-    Screen.-wide #execution-mode { width: 14; min-width: 12; }
-    Screen.-wide #reasoning-effort { width: 17; min-width: 15; }
-    Screen.-wide #reasoning-label { width: 8; min-width: 7; }
-    Screen.-wide #show-reasoning { width: 6; min-width: 5; }
+    Screen.-wide #execution-mode { width: 16; min-width: 14; }
+    Screen.-wide #thinking-control { width: 21; min-width: 20; }
+    Screen.-wide #reasoning-effort-label { width: 8; min-width: 8; }
+    Screen.-wide #reasoning-effort { width: 13; min-width: 12; }
+    Screen.-wide #reasoning-control { width: 17; min-width: 16; }
 
     Screen.-normal #project-label { display: none; }
-    Screen.-normal #settings-button { width: 10; min-width: 10; }
-    Screen.-normal #execution-mode { width: 13; min-width: 11; }
-    Screen.-normal #reasoning-effort { width: 15; min-width: 13; }
-    Screen.-normal #reasoning-label { display: none; }
-    Screen.-normal #show-reasoning { width: 5; min-width: 5; }
+    Screen.-normal #settings-button { width: 12; min-width: 12; }
+    Screen.-normal #execution-mode { width: 15; min-width: 14; }
+    Screen.-normal #thinking-control { width: 19; min-width: 18; }
+    Screen.-normal #reasoning-effort-label { width: 7; min-width: 7; }
+    Screen.-normal #reasoning-effort { width: 12; min-width: 11; }
+    Screen.-normal #reasoning-control { width: 16; min-width: 15; }
 
     #stream-kind, #live-output, #reasoning-panel, #activity-panel, #side-pane { display: none; }
     #composer { height: auto; min-height: 6; max-height: 11; margin-top: 1; }
@@ -1131,17 +1140,19 @@ class CodingAgentApp(App[None]):
                     [("Normal", "build"), ("Autonomous", "work"), ("Plan", "plan")],
                     value="work", id="execution-mode", allow_blank=False,
                 )
-                yield Select(
-                    [("Thinking · Auto", "auto"), ("Thinking · Off", "none"),
-                     ("Thinking · Low", "low"), ("Thinking · Medium", "medium"),
-                     ("Thinking · High", "high")],
-                    value="medium", id="reasoning-effort", allow_blank=False,
-                )
-                yield Static("Reasoning", id="reasoning-label")
-                yield Switch(
-                    value=False, id="show-reasoning",
-                    tooltip="Show model reasoning in the conversation when the model emits it.",
-                )
+                with Horizontal(id="thinking-control"):
+                    yield Static("Thinking", id="reasoning-effort-label")
+                    yield Select(
+                        [("Auto", "auto"), ("Off", "none"), ("Low", "low"),
+                         ("Medium", "medium"), ("High", "high")],
+                        value="medium", id="reasoning-effort", allow_blank=False,
+                    )
+                with Vertical(id="reasoning-control"):
+                    yield Static("Show model reasoning", id="reasoning-label")
+                    yield Switch(
+                        value=False, id="show-reasoning",
+                        tooltip="Show model reasoning in the conversation when the model emits it.",
+                    )
                 yield Button("Settings", id="settings-button")
             with Vertical(id="chat-scroll"):
                 yield RichLog(id="conversation", wrap=True, markup=False, highlight=False)
@@ -1165,7 +1176,7 @@ class CodingAgentApp(App[None]):
                     yield Static("·", id="stream-marker")
                     yield Static("Ready.", id="stream-status")
                     yield Button("Context", id="context-details-toggle")
-                    yield Button("Summarize", id="compact-now")
+                    yield Button("Compact", id="compact-now")
                     yield Static("OUTPUT", id="stream-kind")
                 yield Static("EVENT · waiting for activity", id="current-event", markup=False)
                 yield Static("", id="live-output", markup=False)
@@ -1177,8 +1188,6 @@ class CodingAgentApp(App[None]):
                     yield Static("TOOL ACCESS", id="task-hud-tools-label")
                     yield Static("Allowed: list_files · read_file · search_text · write_file · edit_file", id="task-capability-status")
                 yield Static("Next: waiting for a task", id="task-next-action")
-            with Collapsible(title="Full tool access", id="tool-access-panel", collapsed=True):
-                yield Static("Allowed tools will appear here when the task starts.", id="tool-access-details", markup=False)
             with Collapsible(title="Context inspector", id="context-details-panel", collapsed=True):
                 yield Static("No request inspected yet.", id="context-details-value", markup=False)
             # Technical panels remain mounted for diagnostics and compatibility,
@@ -2099,23 +2108,8 @@ class CodingAgentApp(App[None]):
             blocked=self._blocked_capabilities,
             max_tools=5,
         )
-        allowed = list(dict.fromkeys(self._visible_tool_names))
-        detail_lines = ["ALLOWED TOOLS"]
-        for offset in range(0, len(allowed), 3):
-            detail_lines.append(" · ".join(allowed[offset:offset + 3]))
-        detail_lines.append("")
-        detail_lines.append(
-            "LOADED CAPABILITIES · " + (", ".join(sorted(self._active_capabilities)) or "base only")
-        )
-        if self._blocked_capabilities:
-            detail_lines.append("BLOCKED")
-            detail_lines.extend(
-                f"{name} · {reason[:180]}"
-                for name, reason in list(self._blocked_capabilities.items())[:8]
-            )
         try:
             self.query_one("#task-capability-status", Static).update(rendered)
-            self.query_one("#tool-access-details", Static).update("\n".join(detail_lines))
         except Exception:
             pass
 

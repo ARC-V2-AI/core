@@ -159,7 +159,7 @@ def test_shell_and_network_permissions_are_explicit_and_session_scoped():
 
 def test_long_running_process_tools_use_the_sdk_bubblewrap_sandbox():
     source = (Path(__file__).parents[1] / "src" / "arc" / "code" / "terminal" / "bridge.py").read_text(encoding="utf-8")
-    assert "self._get_sandbox().start_process(command, cwd=guest_cwd)" in source
+    assert "self._get_sandbox().start_process(command, cwd=relative_cwd)" in source
     assert "sandbox.process_status(process_id)" in source
     assert "sandbox.process_output(process_id)" in source
     assert "self._get_sandbox().stop_process(process_id)" in source

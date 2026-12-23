@@ -513,7 +513,7 @@ class AgentBridge:
                 and not self._network_allowed
                 and not self._request_permission(
                     "network",
-                    f"This shell command appears to require network access:\\n{command[:1_200]}",
+                    f"This shell command appears to require network access:\n{command[:1_200]}",
                 )
             ):
                 return {
@@ -937,15 +937,15 @@ class AgentBridge:
     def _command_requires_network(command: str) -> bool:
         """Recognize common network-dependent shell operations before sandbox launch."""
         patterns = (
-            r"\b(?:curl|wget|aria2c)\\b",
-            r"\bgit\\s+(?:clone|fetch|pull|push|submodule\\s+update)\\b",
-            r"\b(?:pip|pip3)\\s+(?:install|download)\\b",
-            r"\buv\\s+(?:pip\\s+install|sync|tool\\s+(?:install|upgrade))\\b",
-            r"\b(?:npm|pnpm|yarn)\\s+(?:install|ci|add|update|upgrade|publish)\\b",
-            r"\bcargo\\s+(?:install|add)\\b",
-            r"\bgo\\s+get\\b",
-            r"\b(?:docker|podman)\\s+pull\\b",
-            r"\b(?:apt-get|apt|pacman|dnf|zypper)\\s+(?:update|install|-S)\\b",
+            r"\b(?:curl|wget|aria2c)\b",
+            r"\bgit\s+(?:clone|fetch|pull|push|submodule\s+update)\b",
+            r"\b(?:pip|pip3)\s+(?:install|download)\b",
+            r"\buv\s+(?:pip\s+install|sync|tool\s+(?:install|upgrade))\b",
+            r"\b(?:npm|pnpm|yarn)\s+(?:install|ci|add|update|upgrade|publish)\b",
+            r"\bcargo\s+(?:install|add)\b",
+            r"\bgo\s+get\b",
+            r"\b(?:docker|podman)\s+pull\b",
+            r"\b(?:apt-get|apt|pacman|dnf|zypper)\s+(?:update|install|-S)\b",
         )
         return any(re.search(pattern, command, re.IGNORECASE) for pattern in patterns)
 

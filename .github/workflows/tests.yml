@@ -24,7 +24,7 @@ jobs:
         run: python -m pip install --upgrade uv
 
       - name: Install project and dependencies
-        run: uv sync --no-progress
+        run: uv sync --extra legacy-tui --no-progress
 
       - name: Run tests
         run: uv run pytest -q

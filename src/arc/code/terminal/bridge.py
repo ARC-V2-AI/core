@@ -877,9 +877,14 @@ class AgentBridge:
         self, kind: str, title: str, message: str, options: tuple[str, ...],
         *, detail: str = "",
     ) -> str:
+        """Pause this SDK tool worker until the terminal UI supplies a decision."""
         request = Interaction(kind, title, message, options, detail=detail)
-        self.emit({"type": "interaction", "request": request})
-        return request.wait()
+        if self.request_interaction is not None:
+            self.request_interaction(request)
+        else:
+            # Defensive fallback for non-interactive harnesses: fail closed.
+            request.resolve("cancel" if kind == "question" else "deny")
+        return request.result or ("cancel" if kind == "question" else "deny")
 
     def _request_permission(self, permission: str, reason: str) -> bool:
         if permission == "shell" and self._shell_allowed:

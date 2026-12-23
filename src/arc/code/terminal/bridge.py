@@ -640,7 +640,12 @@ class AgentBridge:
             package = package.strip()
             if self.settings.mode == "plan":
                 return {"ok": False, "denied": True, "message": "Plan mode is read-only."}
-            if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,100}", package):
+            package_pattern = (
+                r"(?:@[A-Za-z0-9._-]+/)?[A-Za-z0-9][A-Za-z0-9_.-]{0,100}"
+                if manager == "npm"
+                else r"[A-Za-z0-9][A-Za-z0-9_.-]{0,100}"
+            )
+            if not re.fullmatch(package_pattern, package):
                 return {"ok": False, "error": "invalid_package_name"}
             decision = self._interact(
                 "dependency",

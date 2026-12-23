@@ -274,7 +274,7 @@ class TranscriptPane(ScrollablePane):
 
     def scroll_page_up(self) -> None:
         self.follow_latest = False
-        step = max(5, self.viewport_height - 2)
+        step = max(5, getattr(self, "viewport_height", 12) - 2)
         self.vertical_scroll = max(0, self.vertical_scroll - step)
 
     def scroll_to_top(self) -> None:
@@ -282,7 +282,7 @@ class TranscriptPane(ScrollablePane):
         self.vertical_scroll = 0
 
     def scroll_page_down(self) -> None:
-        step = max(5, self.viewport_height - 2)
+        step = max(5, getattr(self, "viewport_height", 12) - 2)
         self.vertical_scroll = min(self.max_scroll, self.vertical_scroll + step)
         if self.vertical_scroll >= self.max_scroll:
             self.follow_latest = True

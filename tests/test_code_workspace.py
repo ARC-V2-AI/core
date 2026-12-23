@@ -934,6 +934,26 @@ def test_runtime_configuration_uses_shared_typed_constants():
     assert 'os.getenv("ARC_RUNTIME_N_CTX"' not in source
 
 
+def test_capability_map_prompts_proactive_activation_of_available_families() -> None:
+    from arc.code.capabilities import format_capability_catalog
+
+    prompt = format_capability_catalog(
+        execution_mode="work",
+        tool_strategy="native",
+        allow_shell=True,
+        share_network=True,
+        preloaded=["ask_user"],
+    )
+    assert "AVAILABLE ON REQUEST" in prompt
+    assert "call request_capability proactively" in prompt
+    assert "user does not need to explicitly name the tool" in prompt
+
+    app_prompt = (Path(__file__).parents[1] / "src" / "arc" / "code" / "app.py").read_text(encoding="utf-8")
+    assert "the user does not need to name the tool or say" in app_prompt
+    assert "before saying that its tools are unavailable" in app_prompt
+
+
+
 def test_voice_transcription_waits_for_active_agent_turn_and_preserves_timeout_audio() -> None:
     source = (Path(__file__).parents[1] / "src" / "arc" / "code" / "app.py").read_text(encoding="utf-8")
     voice = source.split("def _stop_voice_recording_worker", 1)[1].split(
@@ -974,7 +994,6 @@ def test_wait_for_agent_idle_returns_after_runtime_owner_finishes_and_times_out(
         assert "recording was preserved" in str(exc)
     else:
         raise AssertionError("Expected bounded Runtime-idle wait to time out")
-
 
 
 def test_stale_early_task_phases_cannot_rewind_advanced_work() -> None:

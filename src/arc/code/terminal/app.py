@@ -53,9 +53,10 @@ class KittyVoiceInput(Vt100Input):
         if len(parts) != 2 or parts[0] != "c" or len(parts[1]) != 1 or not parts[1].isascii():
             raise ValueError("Press-to-record currently requires a Ctrl+letter key, e.g. c-r.")
         character = parts[1]
-        self._kitty_control_character = chr(ord(character) & 0x1F)
+        self._kitty_voice_code = ord(character)
+        self._kitty_voice_modifiers = 5  # Kitty modifier value: Ctrl (4) + 1.
         self._kitty_event_pattern = re.compile(
-            rf"\x1b\[{ord(character)};5:([123])u"
+            r"\x1b\[(\d+);(\d+):([123])u"
         )
         self._on_voice_release = on_release
         self._pending_input = ""
@@ -70,10 +71,23 @@ class KittyVoiceInput(Vt100Input):
         offset = 0
         for match in self._kitty_event_pattern.finditer(data):
             self.vt100_parser.feed(data[offset:match.start()])
-            event_type = match.group(1)
+            key_code = int(match.group(1))
+            modifiers = int(match.group(2))
+            event_type = match.group(3)
             if event_type == "1":
-                self.vt100_parser.feed(self._kitty_control_character)
-            elif event_type == "3":
+                modifier_bits = modifiers - 1
+                if modifier_bits & 4 and 0x20 <= key_code <= 0x7E:
+                    # Preserve existing prompt_toolkit Ctrl+letter bindings.
+                    self.vt100_parser.feed(chr(key_code & 0x1F))
+                elif key_code in {9, 13, 27, 127}:
+                    self.vt100_parser.feed({9: "\\t", 13: "\\r", 27: "\\x1b", 127: "\\x7f"}[key_code])
+                elif 0 < key_code <= 0x10FFFF:
+                    self.vt100_parser.feed(chr(key_code))
+            elif (
+                event_type == "3"
+                and key_code == self._kitty_voice_code
+                and modifiers == self._kitty_voice_modifiers
+            ):
                 # Defer the release callback until prompt_toolkit has processed
                 # all key-down events returned by this read_keys() call.
                 try:

@@ -130,8 +130,9 @@ class AgentBridge:
         self.emit = emit
         self.request_interaction = request_interaction
         self.client = InferenceClient(runtime_url, timeout=180) if runtime_url else InferenceClient(timeout=180)
-        self._sandbox: Any = None
-        self._sandbox_network = False
+        # Keep network-isolated and network-enabled sandbox instances separate.
+        # Granting network later must not terminate already-running local servers.
+        self._sandboxes: dict[bool, Any] = {}
         self._shell_allowed = False
         self._network_allowed = False
         self._busy = False
@@ -905,30 +906,30 @@ class AgentBridge:
                 self._shell_allowed = True
             else:
                 self._network_allowed = True
-                self._recreate_sandbox()
+                # A sandbox with network enabled is created lazily on the next
+                # command. Existing no-network processes remain alive.
             self.emit({"type": "permission", "permission": permission, "enabled": True})
             return True
         return False
 
     def _get_sandbox(self):
         desired_network = self._network_allowed
-        if self._sandbox is not None and self._sandbox_network == desired_network:
-            return self._sandbox
-        self._recreate_sandbox()
-        if self._sandbox is None:
-            self._sandbox = self.client.sandbox(
+        sandbox = self._sandboxes.get(desired_network)
+        if sandbox is None:
+            sandbox = self.client.sandbox(
                 str(self.workspace), share_network=desired_network
             )
-            self._sandbox_network = desired_network
-        return self._sandbox
+            self._sandboxes[desired_network] = sandbox
+        return sandbox
 
     def _recreate_sandbox(self) -> None:
-        if self._sandbox is not None:
+        sandboxes, self._sandboxes = self._sandboxes, {}
+        for sandbox in sandboxes.values():
             try:
-                self._sandbox.close()
-            finally:
-                self._sandbox = None
-        self._sandbox_network = False
+                sandbox.close()
+            except Exception:
+                # Best-effort cleanup at shutdown; SDK session state is saved separately.
+                pass
 
     def _auto_review_dependency(self, package: str, manager: str, reason: str) -> dict[str, Any]:
         reviewer = self.client.agent(

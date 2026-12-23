@@ -28,6 +28,7 @@ from urllib.parse import unquote, urlparse
 
 from prompt_toolkit.application import Application
 from prompt_toolkit.completion import Completer, Completion
+from prompt_toolkit.document import Document
 from prompt_toolkit.formatted_text import ANSI, to_formatted_text
 from prompt_toolkit.input.vt100 import Vt100Input, raw_mode
 from prompt_toolkit.key_binding import KeyBindings
@@ -255,12 +256,14 @@ class TranscriptPane(ScrollablePane):
         )
         self.follow_latest = True
         self.max_scroll = 0
+        self.viewport_height = 1
 
     def write_to_screen(self, screen, mouse_handlers, write_position, parent_style, erase_bg, z_index):
         virtual_height = self.content.preferred_height(
             write_position.width, self.max_available_height
         ).preferred
-        self.max_scroll = max(0, virtual_height - write_position.height)
+        self.viewport_height = max(1, write_position.height)
+        self.max_scroll = max(0, virtual_height - self.viewport_height)
         if self.follow_latest:
             self.vertical_scroll = self.max_scroll
         else:
@@ -271,10 +274,16 @@ class TranscriptPane(ScrollablePane):
 
     def scroll_page_up(self) -> None:
         self.follow_latest = False
-        self.vertical_scroll = max(0, self.vertical_scroll - 10)
+        step = max(5, getattr(self, "viewport_height", 12) - 2)
+        self.vertical_scroll = max(0, self.vertical_scroll - step)
+
+    def scroll_to_top(self) -> None:
+        self.follow_latest = False
+        self.vertical_scroll = 0
 
     def scroll_page_down(self) -> None:
-        self.vertical_scroll = min(self.max_scroll, self.vertical_scroll + 10)
+        step = max(5, getattr(self, "viewport_height", 12) - 2)
+        self.vertical_scroll = min(self.max_scroll, self.vertical_scroll + step)
         if self.vertical_scroll >= self.max_scroll:
             self.follow_latest = True
 
@@ -295,6 +304,7 @@ class DisplayEntry:
     error: str | None = None
     duration_ms: float | None = None
     expanded: bool = False
+    result_truncated: bool = False
 
 
 class TerminalCodeApp:
@@ -358,6 +368,7 @@ class TerminalCodeApp:
             completer=SlashCommandCompleter(),
             complete_while_typing=True,
         )
+        self.completion_control = FormattedTextControl(self._render_completions)
         self.key_bindings = self._build_key_bindings()
         self.output_control = FormattedTextControl(self._render_transcript, focusable=True)
         self.transcript_pane = TranscriptPane(
@@ -378,6 +389,7 @@ class TerminalCodeApp:
             Window(self.interaction_control, height=Dimension(min=0, preferred=5, max=9)),
             Window(height=1, char="─", style="class:separator"),
             self.input_area.window,
+            Window(self.completion_control, height=1, style="class:completion"),
             Window(self.status_control, height=1, style="class:status"),
         ])
         self.application: Application[Any] = Application(
@@ -390,6 +402,7 @@ class TerminalCodeApp:
                 "output": "#d7deea",
                 "input": "bg:#172033 #f2f5fa",
                 "status": "#9aa9bd",
+                "completion": "#b9a2ff",
                 "user": "bold #d7deea",
                 "assistant": "bold #86efac",
                 "tool": "bold #80c8ff",
@@ -465,6 +478,16 @@ class TerminalCodeApp:
         @bindings.add("end")
         def _scroll_latest(event) -> None:
             self.transcript_pane.scroll_to_latest()
+            self.application.invalidate()
+
+        @bindings.add("home")
+        def _scroll_top(event) -> None:
+            self.transcript_pane.scroll_to_top()
+            self.application.invalidate()
+
+        @bindings.add("c-home")
+        def _scroll_absolute_top(event) -> None:
+            self.transcript_pane.scroll_to_top()
             self.application.invalidate()
 
         @bindings.add("c-l")
@@ -656,7 +679,8 @@ class TerminalCodeApp:
             if entry is not None:
                 success = bool(data.get("success", not data.get("has_error", False)))
                 entry.state = "DONE" if success else "FAILED"
-                entry.result = data.get("result")
+                entry.result = data.get("result_preview", data.get("result"))
+                entry.result_truncated = bool(data.get("result_truncated", False))
                 if data.get("error"):
                     entry.error = str(data.get("error"))
                 elif data.get("has_error"):
@@ -746,13 +770,40 @@ class TerminalCodeApp:
     def _render_json(value: Any, limit: int = 6_000) -> str:
         if value is None:
             return "—"
+        if isinstance(value, str):
+            try:
+                value = json.loads(value)
+            except (json.JSONDecodeError, TypeError):
+                pass
         try:
             rendered = json.dumps(value, ensure_ascii=False, indent=2, default=str)
         except (TypeError, ValueError):
             rendered = str(value)
         if len(rendered) > limit:
-            rendered = rendered[:limit] + "\n… [truncated]"
+            rendered = rendered[:limit] + chr(10) + "… [truncated]"
         return rendered
+
+    def _render_completions(self):
+        line = self.input_area.buffer.document.text_before_cursor.rsplit(chr(10), 1)[-1]
+        if not line.startswith("/"):
+            return []
+        options = list(
+            SlashCommandCompleter().get_completions(
+                Document(self.input_area.buffer.document.text_before_cursor), None
+            )
+        )
+        if not options:
+            return [("class:muted", " No matching command options")]
+        visible = options[:6]
+        fragments = [("class:muted", " Suggestions  ")]
+        for index, option in enumerate(visible):
+            if index:
+                fragments.append(("class:muted", "   "))
+            fragments.append(("class:completion", str(option.display_text)))
+        if len(options) > len(visible):
+            fragments.append(("class:muted", f"   +{len(options) - len(visible)}"))
+        fragments.append(("class:muted", "    Tab to complete"))
+        return fragments
 
     def _render_transcript(self):
         fragments: list[Any] = []
@@ -791,12 +842,13 @@ class TerminalCodeApp:
                 else:
                     fragments.append(tool_fragment)
                 if entry.expanded:
-                    if entry.arguments is not None:
+                    if entry.arguments:
                         fragments.extend([("class:muted", "\n  ARGUMENTS\n"), ("", self._render_json(entry.arguments) + "\n")])
                     if entry.error:
                         fragments.extend([("class:tool-failed", "  ERROR\n"), ("", entry.error + "\n")])
                     elif entry.result is not None:
-                        fragments.extend([("class:muted", "  RESULT\n"), ("", self._render_json(entry.result) + "\n")])
+                        result_label = "  RESULT (preview truncated)" if entry.result_truncated else "  RESULT"
+                        fragments.extend([("class:muted", result_label + "\n"), ("", self._render_json(entry.result) + "\n")])
             elif entry.kind == "warning":
                 fragments.extend([("class:warning", "\n! "), ("", entry.content + "\n")])
             else:

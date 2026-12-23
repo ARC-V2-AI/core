@@ -159,7 +159,7 @@ def test_shell_and_network_permissions_are_explicit_and_session_scoped():
 
 def test_long_running_process_tools_use_the_sdk_bubblewrap_sandbox():
     source = (Path(__file__).parents[1] / "src" / "arc" / "code" / "terminal" / "bridge.py").read_text(encoding="utf-8")
-    assert "self._get_sandbox().start_process(command, cwd=guest_cwd)" in source
+    assert "self._get_sandbox().start_process(command, cwd=relative_cwd)" in source
     assert "sandbox.process_status(process_id)" in source
     assert "sandbox.process_output(process_id)" in source
     assert "self._get_sandbox().stop_process(process_id)" in source
@@ -550,4 +550,166 @@ def test_network_command_detection_covers_common_package_and_http_commands():
 
     assert not AgentBridge._command_requires_network("pytest -q")
     assert not AgentBridge._command_requires_network("python -m compileall src")
+
+
+def test_read_file_returns_numbered_chunks_with_total_line_count_and_next_range(tmp_path: Path):
+    bridge = object.__new__(AgentBridge)
+    bridge.workspace = tmp_path
+    target = tmp_path / "large.txt"
+    target.write_text(chr(10).join(f"line {number}" for number in range(1, 301)), encoding="utf-8")
+
+    tools = AgentBridge._workspace_tools(bridge)
+    read_file = next(
+        item for item in tools
+        if getattr(item, "__arc_v2_tool__").name == "read_file"
+    )
+
+    first = read_file("large.txt")
+    assert first["ok"] is True
+    assert first["total_lines"] == 300
+    assert first["start_line"] == 1
+    assert first["end_line"] == 120
+    assert first["next_start_line"] == 121
+    assert "000001 | line 1" in first["text"]
+    assert "000120 | line 120" in first["text"]
+
+    second = read_file("large.txt", start_line=121, end_line=130)
+    assert second["start_line"] == 121
+    assert second["end_line"] == 130
+    assert second["returned_lines"] == 10
+    assert "000121 | line 121" in second["text"]
+    assert "000130 | line 130" in second["text"]
+
+
+def test_read_file_handles_empty_files_and_invalid_ranges(tmp_path: Path):
+    bridge = object.__new__(AgentBridge)
+    bridge.workspace = tmp_path
+    (tmp_path / "empty.txt").write_text("", encoding="utf-8")
+    tools = AgentBridge._workspace_tools(bridge)
+    read_file = next(
+        item for item in tools
+        if getattr(item, "__arc_v2_tool__").name == "read_file"
+    )
+
+    empty = read_file("empty.txt")
+    assert empty["ok"] is True
+    assert empty["total_lines"] == 0
+    assert empty["text"] == ""
+
+    invalid = read_file("empty.txt", start_line=4, end_line=2)
+    assert invalid["error"] == "invalid_line_range"
+
+
+def test_sandbox_commands_use_workspace_relative_cwd_for_run_and_start(tmp_path: Path):
+    bridge = object.__new__(AgentBridge)
+    bridge.workspace = tmp_path
+    bridge.settings = CodeSettings(mode="build")
+    bridge._shell_allowed = True
+    bridge._network_allowed = True
+    subdir = tmp_path / "subdir"
+    subdir.mkdir()
+    captured = []
+
+    class FakeSandbox:
+        def run(self, command, *, cwd, timeout_s):
+            captured.append(("run", command, cwd))
+            return SimpleNamespace(
+                returncode=0, timed_out=False, duration_s=0.01,
+                stdout="ok", stderr="",
+            )
+
+        def start_process(self, command, *, cwd):
+            captured.append(("start", command, cwd))
+            return SimpleNamespace(process_id="process-1", pid=1234)
+
+    bridge._get_sandbox = lambda: FakeSandbox()
+    tools = AgentBridge._workspace_tools(bridge)
+    run_command = next(
+        item for item in tools if getattr(item, "__arc_v2_tool__").name == "run_command"
+    )
+    start_process = next(
+        item for item in tools if getattr(item, "__arc_v2_tool__").name == "start_process"
+    )
+
+    assert run_command("echo ready")["ok"] is True
+    assert start_process("python -m http.server", cwd="subdir")["ok"] is True
+    assert captured == [
+        ("run", "echo ready", "."),
+        ("start", "python -m http.server", "subdir"),
+    ]
+
+
+def test_tool_results_are_pretty_printed_as_json_and_empty_arguments_are_hidden():
+    entry = DisplayEntry(
+        "tool",
+        label="read_file",
+        state="DONE",
+        arguments={},
+        result='{"ok":true,"total_lines":2,"text":"000001 | hi\\n000002 | bye"}',
+        expanded=True,
+    )
+    app = object.__new__(TerminalCodeApp)
+    app._entries = [entry]
+    app._current_reasoning = None
+    fragments = app._render_transcript()
+    rendered = "".join(fragment[1] for fragment in fragments)
+
+    assert "ARGUMENTS" not in rendered
+    assert "RESULT" in rendered
+    assert '"total_lines": 2' in rendered
+    assert '"ok": true' in rendered
+
+
+def test_sdk_tool_result_preview_is_attached_to_the_tool_card():
+    entry = DisplayEntry("tool", label="read_file", state="RUNNING")
+    app = object.__new__(TerminalCodeApp)
+    app._entries = [entry]
+    app._tool_entries = {entry.identifier: entry}
+    app._current_text = None
+    app._current_reasoning = None
+
+    app._handle_sdk_event(
+        AgentEvent("tool_call_completed", {
+            "call_id": entry.identifier,
+            "success": True,
+            "result_preview": '{"ok":true,"count":3}',
+            "result_truncated": False,
+        })
+    )
+    assert entry.result == '{"ok":true,"count":3}'
+    assert entry.result_truncated is False
+
+
+def test_inline_slash_preview_suggests_settings_names_and_values():
+    from prompt_toolkit.document import Document
+
+    app = object.__new__(TerminalCodeApp)
+    app.input_area = SimpleNamespace(
+        buffer=SimpleNamespace(document=Document("/settings memory "))
+    )
+    suggestions = "".join(fragment[1] for fragment in app._render_completions())
+    assert "Suggestions" in suggestions
+    assert "on" in suggestions
+    assert "off" in suggestions
+    assert "Tab to complete" in suggestions
+
+
+def test_transcript_can_scroll_pagewise_and_directly_to_the_top():
+    pane = object.__new__(TranscriptPane)
+    pane.follow_latest = True
+    pane.max_scroll = 500
+    pane.viewport_height = 40
+    pane.vertical_scroll = 500
+
+    pane.scroll_page_up()
+    assert pane.follow_latest is False
+    assert pane.vertical_scroll == 462
+
+    pane.scroll_to_top()
+    assert pane.vertical_scroll == 0
+    assert pane.follow_latest is False
+
+    pane.scroll_to_latest()
+    assert pane.vertical_scroll == 500
+    assert pane.follow_latest is True
 

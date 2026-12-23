@@ -485,7 +485,7 @@ class AgentBridge:
 
         @tool(
             name="run_command",
-            description="Run one shell command inside the SDK's fail-closed Bubblewrap sandbox. Requires explicit shell permission; network remains separately disabled.",
+            description="Run one shell command inside the SDK's fail-closed Bubblewrap sandbox. ARC prompts for Shell automatically and detects common network commands; set requires_network=true for less obvious external access.",
             parameters={
                 "type": "object",
                 "properties": {

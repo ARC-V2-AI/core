@@ -3889,9 +3889,16 @@ class CodingAgentApp(App[None]):
             return
         # Some OpenAI-compatible SSE implementations put usage on the final
         # chunk with choices=[], so do not require finish_reason here.
-        prompt_tokens = int(usage.get("prompt_tokens", 0) or 0)
-        completion_tokens = int(usage.get("completion_tokens", 0) or 0)
-        total_tokens = int(usage.get("total_tokens", 0) or 0)
+        def _safe_token_count(value: Any) -> int:
+            """Normalize provider usage fields without letting malformed telemetry abort a turn."""
+            try:
+                return max(0, int(value or 0))
+            except (TypeError, ValueError, OverflowError):
+                return 0
+
+        prompt_tokens = _safe_token_count(usage.get("prompt_tokens"))
+        completion_tokens = _safe_token_count(usage.get("completion_tokens"))
+        total_tokens = _safe_token_count(usage.get("total_tokens"))
         normalized = {
             "prompt_tokens": prompt_tokens,
             "completion_tokens": completion_tokens,

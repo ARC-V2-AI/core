@@ -11,7 +11,9 @@ import json
 import os
 import queue
 import re
+import select
 import shlex
+import sys
 import shutil
 import signal
 import subprocess
@@ -26,6 +28,7 @@ from urllib.parse import unquote, urlparse
 
 from prompt_toolkit.application import Application
 from prompt_toolkit.formatted_text import ANSI, to_formatted_text
+from prompt_toolkit.input.vt100 import Vt100Input, raw_mode
 from prompt_toolkit.key_binding import KeyBindings
 from prompt_toolkit.layout import HSplit, Layout, Window
 from prompt_toolkit.layout.controls import FormattedTextControl
@@ -40,6 +43,43 @@ from arc_v2_inference_client import AgentEvent, StreamEvent
 from arc.code.workspace import is_sensitive_path
 from .bridge import AgentBridge, Interaction
 from .settings import CodeSettings
+
+
+class KittyVoiceInput(Vt100Input):
+    """Translate Kitty Ctrl+letter press/release reports into prompt_toolkit events."""
+
+    def __init__(self, stdin, voice_key: str, on_release) -> None:
+        parts = voice_key.casefold().split("-")
+        if len(parts) != 2 or parts[0] != "c" or len(parts[1]) != 1 or not parts[1].isascii():
+            raise ValueError("Press-to-record currently requires a Ctrl+letter key, e.g. c-r.")
+        character = parts[1]
+        self._kitty_control_character = chr(ord(character) & 0x1F)
+        self._kitty_event_pattern = re.compile(
+            rf"\x1b\[{ord(character)};5:([123])u"
+        )
+        self._on_voice_release = on_release
+        self._pending_input = ""
+        super().__init__(stdin)
+
+    def set_pending_input(self, value: str) -> None:
+        self._pending_input += value
+
+    def read_keys(self):
+        data = self._pending_input + self.stdin_reader.read()
+        self._pending_input = ""
+        offset = 0
+        for match in self._kitty_event_pattern.finditer(data):
+            self.vt100_parser.feed(data[offset:match.start()])
+            event_type = match.group(1)
+            if event_type == "1":
+                self.vt100_parser.feed(self._kitty_control_character)
+            elif event_type == "3":
+                self._on_voice_release()
+            offset = match.end()
+        self.vt100_parser.feed(data[offset:])
+        result = self._buffer
+        self._buffer = []
+        return result
 
 
 @dataclass(slots=True)
@@ -86,6 +126,16 @@ class TerminalCodeApp:
         self._settings_pending: str | None = None
         self._voice_key = self.settings.voice_key
         self._voice_binding_warning: str | None = None
+        self._voice_mode_active = self.settings.voice_mode
+        self._kitty_input: KittyVoiceInput | None = None
+        self._kitty_protocol_enabled = False
+        if self.settings.voice_mode == "press":
+            try:
+                self._kitty_input = KittyVoiceInput(
+                    sys.stdin, self._voice_key, self._on_voice_key_release
+                )
+            except (ValueError, OSError):
+                self._voice_mode_active = "toggle"
 
         self.bridge = AgentBridge(
             self.workspace,
@@ -130,6 +180,7 @@ class TerminalCodeApp:
         self.application: Application[Any] = Application(
             layout=Layout(root, focused_element=self.input_area),
             key_bindings=self.key_bindings,
+            input=self._kitty_input,
             style=Style.from_dict({
                 "header": "bold #8bd5ff",
                 "separator": "#34445a",
@@ -216,7 +267,19 @@ class TerminalCodeApp:
         interaction.wait()
 
     async def run(self) -> None:
-        self._events = asyncio.Queue()
+        self._events = queue.Queue()
+        if self.settings.voice_mode == "press":
+            if self._kitty_input is not None and self._probe_kitty_key_release_support():
+                sys.stdout.write("\x1b[>3u")
+                sys.stdout.flush()
+                self._kitty_protocol_enabled = True
+                self._voice_mode_active = "press"
+                self._add_info("Voice mode · press and hold the configured key to record.")
+            else:
+                self._voice_mode_active = "toggle"
+                self._add_warning(
+                    "This terminal does not report Kitty key-release events; using toggle recording instead."
+                )
         self._add_info(
             "ARC Code · prompt_toolkit + Rich · Inference Client SDK\n"
             f"Workspace: {self.workspace}"
@@ -233,6 +296,10 @@ class TerminalCodeApp:
             pump.cancel()
             if self._recording is not None:
                 self._stop_recording_process()
+            if self._kitty_protocol_enabled:
+                sys.stdout.write("\x1b[<u")
+                sys.stdout.flush()
+                self._kitty_protocol_enabled = False
             self.bridge.close()
 
     async def _event_pump(self) -> None:
@@ -842,12 +909,33 @@ class TerminalCodeApp:
         except ValueError as exc:
             self._add_warning(str(exc))
 
+    def _on_voice_key_release(self) -> None:
+        if self._voice_mode_active == "press" and self._recording is not None:
+            self._toggle_voice_recording()
+
+    def _probe_kitty_key_release_support(self) -> bool:
+        """Query Kitty keyboard support before enabling key-release reporting."""
+        if self._kitty_input is None or not sys.stdin.isatty() or not sys.stdout.isatty():
+            return False
+        descriptor = self._kitty_input.fileno()
+        data = ""
+        try:
+            with raw_mode(descriptor):
+                sys.stdout.write("\x1b[?u")
+                sys.stdout.flush()
+                readable, _, _ = select.select([descriptor], [], [], 0.15)
+                if readable:
+                    data = os.read(descriptor, 256).decode("utf-8", errors="replace")
+        except (OSError, ValueError):
+            return False
+        response = re.search(r"\x1b\[\?(\d+)u", data)
+        if response is None:
+            self._kitty_input.set_pending_input(data)
+            return False
+        self._kitty_input.set_pending_input(data[:response.start()] + data[response.end():])
+        return True
+
     def _toggle_voice_recording(self) -> None:
-        if self.settings.voice_mode == "press":
-            self._add_warning(
-                "Press-to-record needs terminal key-release events. This build supports toggle mode; set /settings voice_mode toggle."
-            )
-            return
         if self._transcribing:
             self._add_info("Voice transcription is already running.")
             return

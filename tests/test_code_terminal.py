@@ -488,3 +488,43 @@ def test_terminal_header_is_compact_and_does_not_expose_implementation_stack():
     assert "Rich" not in header
     assert header.count("·") == 0
 
+def test_initial_model_tool_surface_is_limited_to_ten_core_tools():
+    available = []
+
+    class FakeAgent:
+        def __init__(self):
+            self.tools = {}
+            self.memory_enabled = False
+            self.notes = SimpleNamespace(reminder_interval=0)
+
+        def set_available_tools(self, names):
+            available[:] = list(names)
+
+    bridge = object.__new__(AgentBridge)
+    bridge.settings = CodeSettings(memory_enabled=False, notes_enabled=False)
+    bridge._activated_capabilities = set()
+    bridge._base_tools = [
+        "list_files", "read_file", "search_text", "write_file", "edit_file",
+        "git_status", "git_diff", "browser_inspect", "ask_user",
+        "request_capability",
+    ]
+    bridge._capability_tools = {
+        "execute": ["run_command", "start_process"],
+        "memory": ["memory"],
+        "notes": ["notes"],
+    }
+    bridge.agent = FakeAgent()
+
+    AgentBridge._apply_feature_settings(bridge)
+
+    assert len(available) == 10
+    assert "request_capability" in available
+    assert "run_command" not in available
+    assert "memory" not in available
+    assert "notes" not in available
+
+    bridge.settings.mode = "plan"
+    bridge._activated_capabilities.add("execute")
+    AgentBridge._apply_feature_settings(bridge)
+    assert "run_command" not in available
+

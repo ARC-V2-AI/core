@@ -986,9 +986,7 @@ class CodingAgentApp(App[None]):
     #task-hud-stage { width: 16; min-width: 12; height: 1; color: #7dd3fc; text-style: bold; content-align: right middle; }
     #task-capability-status { width: 1fr; height: 1; max-height: 1; color: #94a3b8; padding: 0 1; }
     #task-next-action { height: 1; color: #94a3b8; padding: 0 1; }
-    #stream-header { height: 1; min-height: 1; align-vertical: middle; }
     #stream-marker { width: 2; color: #64748b; }
-    #stream-status { width: 1fr; color: #9fb3cc; }
     #context-indicator { width: auto; min-width: 16; max-width: 30; padding: 0 1; color: #93c5fd; text-style: bold; content-align: right middle; }
     #context-spacer { width: 1fr; min-width: 0; height: 1; }
     #context-indicator.context-warning { color: #fbbf24; }

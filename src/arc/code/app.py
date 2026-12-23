@@ -923,25 +923,32 @@ class CodingAgentApp(App[None]):
     Screen { layers: default overlay; background: #0b1020; color: #dce5f2; }
     Header, Footer { background: #101827; }
     #main-pane { height: 1fr; padding: 0 1 1 1; border: round #26364a; background: #0d1425; }
-    #topbar { height: 4; min-height: 4; align-vertical: middle; padding: 0 1; }
+    #topbar { height: 3; min-height: 3; align-vertical: middle; padding: 0 1; }
     #project-label { width: 1fr; min-width: 8; color: #dce5f2; text-style: bold; content-align: left middle; }
     #settings-button { width: 12; min-width: 12; height: 3; min-height: 3; margin-right: 1; }
-    #execution-mode { width: 18; min-width: 16; height: 3; min-height: 3; }
-    #tool-strategy { width: 16; min-width: 14; height: 3; min-height: 3; }
-    #shell-control, #network-control { width: auto; min-width: 12; height: 3; min-height: 3; align-vertical: middle; margin-left: 1; }
-    #shell-label, #network-label { width: 6; min-width: 6; color: #dce5f2; text-style: bold; content-align: left middle; }
-    #allow-shell, #share-network { width: 7; min-width: 7; height: 3; min-height: 3; }
+    #execution-mode { width: 16; min-width: 14; height: 3; min-height: 3; }
+    #reasoning-effort { width: 19; min-width: 17; height: 3; min-height: 3; }
+    #reasoning-label { width: 10; min-width: 9; color: #dce5f2; content-align: left middle; }
+    #show-reasoning { width: 7; min-width: 6; height: 3; min-height: 3; }
     #stop { display: none; min-width: 12; }
     #side-pane { display: none; }
     #settings-overlay-host { display: none; position: absolute; offset: 0 0; width: 100%; height: 100%; layer: overlay; align: center middle; background: #0b1020 78%; }
-    #settings-drawer { width: 76; max-width: 90%; height: auto; max-height: 86%; overflow-y: auto; border: thick #334155; padding: 1 2; background: #101827; }
+    #settings-drawer { width: 92; min-width: 0; max-width: 94%; height: 92%; min-height: 0; max-height: 94%; overflow-y: auto; border: thick #334155; padding: 1 2; background: #101827; }
     #settings-header { height: 3; min-height: 3; align-vertical: middle; margin-bottom: 1; }
     #settings-title { width: 1fr; text-style: bold; color: #e2e8f0; content-align: left middle; }
     #settings-close { min-width: 12; height: 3; }
-    #settings-model-heading, #settings-reasoning-heading, #settings-voice-heading { color: #7dd3fc; text-style: bold; margin-top: 1; }
+    #settings-task-heading, #settings-model-heading, #settings-reasoning-heading,
+    #settings-runtime-heading, #settings-sandbox-heading, #settings-voice-heading {
+        color: #7dd3fc; text-style: bold; margin-top: 2; height: 1;
+    }
     #settings-drawer Static { height: auto; color: #9badc3; }
-    #settings-drawer Input, #settings-drawer Select { width: 1fr; margin-bottom: 1; }
+    #settings-drawer Input, #settings-drawer Select { width: 1fr; min-width: 0; margin-bottom: 1; }
     #settings-drawer Switch { width: 12; margin-bottom: 1; }
+    #settings-drawer #settings-title { color: #e2e8f0; }
+    #settings-drawer #runtime-details, #settings-drawer #memory-details { padding: 1 0; }
+    #settings-drawer #token-status, #settings-drawer #usage-status { padding: 1 0; }
+    #settings-drawer #shell-label, #settings-drawer #network-label { color: #e2e8f0; margin-top: 1; }
+    #settings-drawer #shell-state, #settings-drawer #network-state { color: #86efac; }
     #settings-drawer Button { min-width: 18; height: 3; min-height: 3; }
     #settings-sandbox-heading { color: #7dd3fc; text-style: bold; margin-top: 1; }
     #sandbox-package-status { height: auto; max-height: 3; color: #9badc3; }
@@ -950,26 +957,37 @@ class CodingAgentApp(App[None]):
     #tool-calls-toggle { height: auto; min-height: 1; }
     #chat-scroll { height: 1fr; overflow-y: auto; }
     #conversation { height: 1fr; min-height: 8; border: none; padding: 0 1; scrollbar-gutter: stable; }
-    #tool-calls-panel { height: auto; min-height: 0; border: none; padding: 0 1; margin: 0; background: transparent; }
-    #tool-call-heading { display: none; }
-    #tool-call-feed { height: auto; max-height: 18; overflow-y: auto; }
-    .tool-call-card { height: auto; max-height: 14; margin-bottom: 1; border: round #31445d; }
-    .tool-call-detail { height: auto; max-height: 10; overflow-y: auto; padding: 0 1; color: #aebccd; }
-    #stream-panel { height: 3; min-height: 3; max-height: 3; border: none; padding: 0 1; background: transparent; }
-    #task-hud { height: 6; min-height: 6; max-height: 6; padding: 0 1; background: #101827; border: round #26364a; }
+    #tool-calls-panel { height: auto; min-height: 1; max-height: 5; border: none; padding: 0 1; margin: 0; background: transparent; }
+    #tool-call-heading { display: flex; height: 1; min-height: 1; margin: 0 1; }
+    #tool-call-title { width: auto; color: #7dd3fc; text-style: bold; }
+    #tool-call-count { width: 1fr; text-align: right; color: #64748b; }
+    #tool-call-feed { height: auto; max-height: 3; overflow-y: auto; }
+    #subagent-panel { display: none; height: auto; max-height: 12; min-height: 0; margin: 0 1 1 1; padding: 0 1; border-left: thick #7c6bb1; background: #101827; }
+    #subagent-heading { height: 1; min-height: 1; }
+    #subagent-title { width: auto; color: #c4b5fd; text-style: bold; }
+    #subagent-state { width: 1fr; color: #a78bfa; text-align: right; }
+    #subagent-task { height: auto; max-height: 3; color: #cbd5e1; }
+    #subagent-preview { height: auto; max-height: 5; min-height: 1; overflow-y: auto; padding: 0 1; color: #cbd5e1; }
+    #subagent-token { height: 1; color: #94a3b8; }
+    .tool-call-card { height: auto; max-height: 3; margin-bottom: 0; padding: 0 1; border: none; }
+    .tool-call-title { height: 1; min-height: 1; color: #d3a85c; }
+    .tool-call-detail { height: auto; max-height: 4; overflow-y: auto; padding: 0 1; color: #aebccd; }
+    #stream-panel { height: 2; min-height: 2; max-height: 2; border: none; padding: 0 1; background: transparent; }
+    #current-event { height: 1; min-height: 1; padding: 0 3; color: #94a3b8; }
+    #task-hud { height: 3; min-height: 3; max-height: 3; padding: 0 1; background: #101827; border: round #26364a; }
     #task-hud-main { height: 1; min-height: 1; }
-    #task-hud-tools { height: 2; min-height: 2; }
+    #task-hud-tools { height: 1; min-height: 1; }
     #task-hud-goal { width: 1fr; height: 1; color: #dce5f2; }
     #task-hud-stage { width: 16; min-width: 12; height: 1; color: #7dd3fc; text-style: bold; content-align: right middle; }
-    #task-capability-status { width: 1fr; height: 2; max-height: 2; color: #94a3b8; padding: 0 1; }
+    #task-capability-status { width: 1fr; height: 1; max-height: 1; color: #94a3b8; padding: 0 1; }
     #task-next-action { height: 1; color: #94a3b8; padding: 0 1; }
     #tool-access-panel { height: auto; max-height: 10; margin: 0 1; }
     #tool-access-details { height: auto; max-height: 8; color: #94a3b8; padding: 1 2; }
 
-    #stream-header { height: 3; min-height: 3; align-vertical: middle; }
+    #stream-header { height: 1; min-height: 1; align-vertical: middle; }
     #stream-marker { width: 2; color: #64748b; }
     #stream-status { width: 1fr; color: #9fb3cc; }
-    #context-indicator { width: auto; min-width: 10; color: #93c5fd; text-style: bold; content-align: right middle; }
+    #context-indicator { width: auto; min-width: 16; max-width: 30; margin-left: auto; padding: 0 1; color: #93c5fd; text-style: bold; content-align: right middle; }
     #context-indicator.context-warning { color: #fbbf24; }
     #context-indicator.context-critical { color: #f87171; }
     #context-details-toggle { width: 12; min-width: 12; height: 3; min-height: 3; margin-left: 1; }
@@ -980,7 +998,8 @@ class CodingAgentApp(App[None]):
         height: 3; min-height: 3; border: round #31445d; padding: 0 1;
         background: #18263a; color: #dce5f2;
     }
-    #topbar Switch { width: 7; min-width: 7; height: 3; min-height: 3; }
+    #topbar Switch { width: 7; min-width: 6; height: 3; min-height: 3; }
+    #buttons #context-indicator { margin-left: auto; }
     #task-hud-tools-label { width: 12; height: 1; color: #7dd3fc; text-style: bold; }
     #attachment-row Button, #buttons Button {
         height: 1; min-height: 1; border: none; padding: 0 1;
@@ -994,37 +1013,31 @@ class CodingAgentApp(App[None]):
     #shell-label, #network-label { margin-left: 0; }
     #allow-shell, #share-network { width: 7; min-width: 7; height: 3; min-height: 3; }
     #context-details-value { height: auto; max-height: 5; color: #94a3b8; padding: 0 1; }
-    Screen.-wide {
-        #project-label { width: 1fr; min-width: 5; }
-        #execution-mode { width: 16; min-width: 14; }
-        #tool-strategy { width: 14; min-width: 12; }
-        #shell-control, #network-control { min-width: 10; }
-        #shell-label, #network-label { width: 5; min-width: 5; }
-        #allow-shell, #share-network { width: 6; min-width: 6; }
-    }
-    Screen.-normal {
-        #project-label { display: none; }
-        #settings-button { width: 10; min-width: 10; }
-        #execution-mode { width: 15; min-width: 13; }
-        #tool-strategy { width: 13; min-width: 11; }
-        #shell-label { display: block; width: 5; min-width: 5; }
-        #network-label { display: block; width: 6; min-width: 6; }
-        #shell-control { min-width: 11; }
-        #network-control { min-width: 12; }
-        #allow-shell, #share-network { width: 6; min-width: 6; }
-    }
+    /* Flat selectors are valid TCSS and scope responsive styles to the active Screen class. */
+    Screen.-wide #project-label { width: 1fr; min-width: 5; }
+    Screen.-wide #execution-mode { width: 14; min-width: 12; }
+    Screen.-wide #reasoning-effort { width: 17; min-width: 15; }
+    Screen.-wide #reasoning-label { width: 8; min-width: 7; }
+    Screen.-wide #show-reasoning { width: 6; min-width: 5; }
+
+    Screen.-normal #project-label { display: none; }
+    Screen.-normal #settings-button { width: 10; min-width: 10; }
+    Screen.-normal #execution-mode { width: 13; min-width: 11; }
+    Screen.-normal #reasoning-effort { width: 15; min-width: 13; }
+    Screen.-normal #reasoning-label { display: none; }
+    Screen.-normal #show-reasoning { width: 5; min-width: 5; }
 
     #stream-kind, #live-output, #reasoning-panel, #activity-panel, #side-pane { display: none; }
-    #composer { height: auto; min-height: 9; max-height: 14; margin-top: 1; }
+    #composer { height: auto; min-height: 6; max-height: 11; margin-top: 1; }
     #attachment-row { height: 1; min-height: 1; }
     #attachment-preview { height: auto; min-height: 1; max-height: 6; padding: 0 1; color: #9fb3cc; }
     #attach-file { width: 10; }
     #attachment-details { width: 11; }
     #record-voice { width: 14; margin-left: 1; }
-    #prompt { height: 5; min-height: 3; border: round #475569; }
-    #buttons { height: 3; margin-top: 1; align-vertical: middle; }
-    #buttons Button { height: 3; min-width: 12; margin-right: 1; }
-    #send { min-width: 18; }
+    #prompt { height: 4; min-height: 3; border: round #475569; }
+    #buttons { height: 2; min-height: 2; margin-top: 0; align-vertical: middle; }
+    #buttons Button { height: 2; min-height: 2; min-width: 10; margin-right: 1; }
+    #send { min-width: 14; }
     #refresh, #quit { display: none; }
     .section-title, .setting-label, .setting-help, .setting-subtitle { display: none; }
     Button:focus { text-style: bold; border: round #7dd3fc; }
@@ -1114,41 +1127,47 @@ class CodingAgentApp(App[None]):
         with Vertical(id="main-pane"):
             with Horizontal(id="topbar"):
                 yield Static(f"ARC  /  {self.workspace.name}", id="project-label")
-                yield Button("Settings", id="settings-button")
                 yield Select(
-                    [("Auto Sandbox", "work"), ("Ask Before", "build"), ("Plan", "plan")],
+                    [("Normal", "build"), ("Autonomous", "work"), ("Plan", "plan")],
                     value="work", id="execution-mode", allow_blank=False,
                 )
                 yield Select(
-                    [("Native", "native"), ("Programmatic", "programmatic")],
-                    value="native", id="tool-strategy", allow_blank=False,
+                    [("Thinking · Auto", "auto"), ("Thinking · Off", "none"),
+                     ("Thinking · Low", "low"), ("Thinking · Medium", "medium"),
+                     ("Thinking · High", "high")],
+                    value="medium", id="reasoning-effort", allow_blank=False,
                 )
-                with Horizontal(id="shell-control"):
-                    yield Static("Shell", id="shell-label")
-                    yield Switch(
-                        value=True, id="allow-shell",
-                        tooltip="Enable shell and dev-server tools in the selected execution mode.",
-                    )
-                with Horizontal(id="network-control"):
-                    yield Static("Network", id="network-label")
-                    yield Switch(
-                        value=False, id="share-network",
-                        tooltip="Share host network with sandbox for package downloads and localhost preview.",
-                    )
+                yield Static("Reasoning", id="reasoning-label")
+                yield Switch(
+                    value=False, id="show-reasoning",
+                    tooltip="Show model reasoning in the conversation when the model emits it.",
+                )
+                yield Button("Settings", id="settings-button")
             with Vertical(id="chat-scroll"):
                 yield RichLog(id="conversation", wrap=True, markup=False, highlight=False)
                 with Vertical(id="tool-calls-panel"):
-                    with Collapsible(title="Activity · Tool Calls", id="tool-calls-toggle", collapsed=True):
-                        with Vertical(id="tool-call-feed"):
-                            yield Static("No tool calls yet.", id="tool-call-empty", classes="muted")
+                    with Horizontal(id="tool-call-heading"):
+                        yield Static("ACTIVITY", id="tool-call-title")
+                        yield Static("Waiting for tool calls", id="tool-call-count", classes="muted")
+                    with Vertical(id="tool-call-feed"):
+                        yield Static("No tool calls yet.", id="tool-call-empty", classes="muted")
+                with Vertical(id="subagent-panel"):
+                    with Horizontal(id="subagent-heading"):
+                        yield Static("SUBAGENT", id="subagent-title")
+                        yield Static("IDLE", id="subagent-state")
+                    yield Static("No delegated task.", id="subagent-task", markup=False)
+                    yield RichLog(id="subagent-preview", wrap=True, markup=False, highlight=False)
+                    yield Static("Usage: —", id="subagent-token", markup=False)
+                    with Collapsible(title="Runtime context handoff", id="subagent-context-panel", collapsed=True):
+                        yield Static("No context handoff has occurred.", id="subagent-context-details", markup=False)
             with Vertical(id="stream-panel"):
                 with Horizontal(id="stream-header"):
                     yield Static("·", id="stream-marker")
                     yield Static("Ready.", id="stream-status")
-                    yield Static("CTX —", id="context-indicator")
                     yield Button("Context", id="context-details-toggle")
                     yield Button("Summarize", id="compact-now")
                     yield Static("OUTPUT", id="stream-kind")
+                yield Static("EVENT · waiting for activity", id="current-event", markup=False)
                 yield Static("", id="live-output", markup=False)
             with Vertical(id="task-hud"):
                 with Horizontal(id="task-hud-main"):
@@ -1188,44 +1207,52 @@ class CodingAgentApp(App[None]):
                     yield Button("New session", id="clear")
                     yield Button("Refresh runtime", id="refresh")
                     yield Button("Quit", id="quit", variant="error")
+                    yield Static("CTX —", id="context-indicator")
         # Hidden advanced settings are retained to keep token, context and
         # model controls available to power users without cluttering the chat.
         with Vertical(id="side-pane"):
-            with Vertical(id="runtime-panel"):
-                yield Static("Connecting to inference runtime…", id="runtime-details", markup=False)
-            with Vertical(id="memory-panel"):
-                yield Static("Waiting for runtime memory metrics…", id="memory-details", markup=False)
             with Vertical(id="agent-panel"):
                 yield Static("State: INITIALIZING", id="main-state")
                 yield Static("History: 0 messages", id="history-state")
-            with Vertical(id="token-panel"):
-                yield Static("No request inspected yet.", id="token-status", markup=False)
-                yield Static("Usage: waiting for server token metadata", id="usage-status", markup=False)
-            with Vertical(id="subagent-panel"):
-                yield Static("State: IDLE", id="subagent-state")
-                yield Static("No delegated task.", id="subagent-task", markup=False)
-                yield RichLog(id="subagent-preview", wrap=True, markup=False, highlight=False)
-                yield Static("Usage: —", id="subagent-token", markup=False)
-                with Collapsible(title="Runtime context handoff", id="subagent-context-panel", collapsed=True):
-                    yield Static("No context handoff has occurred.", id="subagent-context-details", markup=False)
         with Vertical(id="settings-overlay-host"):
             with Vertical(id="settings-drawer"):
                 with Horizontal(id="settings-header"):
                     yield Static("ADVANCED SETTINGS", id="settings-title")
                     yield Button("Close  ×", id="settings-close")
-                yield Static("TASK MODE", id="settings-task-heading")
-                yield Static("TASK", id="prompt-mode-label")
-                yield Static("Auto mode", id="execution-mode-description")
-                yield Static("ON", id="shell-state")
-                yield Static("OFF", id="network-state")
+                yield Static("EXECUTION & PERMISSIONS", id="settings-task-heading")
+                yield Static("Current mode", id="prompt-mode-label")
+                yield Static("Autonomous · works independently and asks only for critical decisions.", id="execution-mode-description")
                 yield Static("Approval policy", id="approval-label")
                 yield Select(
                     [("Manual approval", "manual"), ("Subagent review", "review"), ("Automatic · guarded", "none")],
                     value="none", id="approval-mode", allow_blank=False,
                 )
                 yield Static(
-                    "Auto mode keeps workspace and secret guards enabled. Ask mode requests approval for protected actions.",
+                    "Normal can ask before protected changes. Autonomous skips routine approvals but remains sandboxed. Plan is read-only.",
                     id="approval-description",
+                )
+                yield Static("Tool-call protocol", id="tool-strategy-label")
+                yield Select(
+                    [("Native", "native"), ("Programmatic", "programmatic")],
+                    value="native", id="tool-strategy", allow_blank=False,
+                )
+                yield Static(
+                    "Select the request/tool protocol used by the agent. Native is preferred when the model runtime supports it.",
+                    id="tool-strategy-description",
+                )
+                yield Static("Shell / process execution", id="shell-label")
+                yield Switch(value=True, id="allow-shell")
+                yield Static("ON", id="shell-state")
+                yield Static(
+                    "Allow shell commands and managed development servers. Plan mode disables execution regardless of this switch.",
+                    id="shell-description",
+                )
+                yield Static("Network access for sandboxed tasks", id="network-label")
+                yield Switch(value=False, id="share-network")
+                yield Static("OFF", id="network-state")
+                yield Static(
+                    "Expose the host network to the task sandbox for downloads and localhost previews. Disabled by default.",
+                    id="network-description",
                 )
                 yield Static("MODEL & CONTEXT", id="settings-model-heading")
                 yield Static("Maximum output tokens", id="max-output-label")
@@ -1246,16 +1273,17 @@ class CodingAgentApp(App[None]):
                     [("Truncate older context", "truncate"), ("Reject oversized context", "reject")],
                     value="truncate", id="overflow-policy", allow_blank=False,
                 )
-                yield Static("REASONING", id="settings-reasoning-heading")
-                yield Static("Reasoning effort", id="reasoning-effort-label")
-                yield Select(
-                    [("Automatic", "auto"), ("None", "none"), ("Low", "low"),
-                     ("Medium", "medium"), ("High", "high")],
-                    value="medium", id="reasoning-effort", allow_blank=False,
+                yield Static("THINKING & REASONING", id="settings-reasoning-heading")
+                yield Static(
+                    "Use the Thinking control in the top bar to choose Auto, Off, Low, Medium or High. "
+                    "The Reasoning switch controls visibility only; it does not change model capability or token output.",
+                    id="reasoning-description",
                 )
-                yield Static("Effort is a request-level hint; actual model support varies.", id="reasoning-description")
-                yield Static("Show model reasoning when available", id="show-reasoning-label")
-                yield Switch(value=False, id="show-reasoning")
+                yield Static("RUNTIME & RESOURCES", id="settings-runtime-heading")
+                yield Static("Connecting to inference runtime…", id="runtime-details", markup=False)
+                yield Static("Waiting for runtime memory metrics…", id="memory-details", markup=False)
+                yield Static("No request inspected yet.", id="token-status", markup=False)
+                yield Static("Usage: waiting for server token metadata", id="usage-status", markup=False)
                 yield Static("SANDBOX PACKAGES", id="settings-sandbox-heading")
                 yield Static(
                     "A separate Python environment is stored inside this workspace. Bash pip installs persist between tasks.",
@@ -1309,9 +1337,9 @@ class CodingAgentApp(App[None]):
         if self._plan_mode and shell_switch.value:
             shell_switch.value = False
         mode_descriptions = {
-            "build": "Ask mode · prompts before writes and unsandboxed commands.",
-            "plan": "Plan mode · read-only exploration and proposal.",
-            "work": "Auto mode · workspace edits and sandboxed commands run without routine approval.",
+            "build": "Normal · can ask whenever a decision or permission is needed.",
+            "plan": "Plan · research, compare and prepare a proposal; no workspace writes or shell execution.",
+            "work": "Autonomous · completes the task independently and asks only when blocked or a critical decision is required.",
         }
         self.query_one("#execution-mode-description", Static).update(
             mode_descriptions.get(initial_mode, mode_descriptions["build"])
@@ -1687,9 +1715,9 @@ class CodingAgentApp(App[None]):
             if self._plan_mode and shell.value:
                 shell.value = False
             descriptions = {
-                "build": "Ask mode · prompts before writes and unsandboxed commands.",
-                "plan": "Plan mode · read-only exploration and proposal.",
-                "work": "Auto mode · workspace edits and sandboxed commands run without routine approval.",
+                "build": "Normal · can ask whenever a decision or permission is needed.",
+                "plan": "Plan · research, compare and prepare a proposal; no workspace writes or shell execution.",
+                "work": "Autonomous · completes the task independently and asks only when blocked or a critical decision is required.",
             }
             self.query_one("#execution-mode-description", Static).update(
                 descriptions.get(mode, descriptions["build"])
@@ -3496,13 +3524,11 @@ class CodingAgentApp(App[None]):
                 footer_widget,
                 classes="tool-call-detail",
             )
-            card = Collapsible(
-                body, title=f"{agent_name} · {name} · {state}",
-                collapsed=True, classes="tool-call-card",
-            )
+            header = Static(f"{agent_name} · {name} · {state}", classes="tool-call-title", markup=False)
+            card = Vertical(header, body, classes="tool-call-card")
             feed.mount(card)
             current = {
-                "card": card, "arguments": arguments_widget,
+                "card": card, "header": header, "arguments": arguments_widget,
                 "result": result_widget, "footer": footer_widget,
                 "agent": agent_name, "name": name,
             }
@@ -3517,11 +3543,10 @@ class CodingAgentApp(App[None]):
             current["name"] = name
             current["agent"] = agent_name
 
-        self.query_one("#tool-calls-toggle", Collapsible).title = "Activity · Tool Calls"
         duration = duration_ms
         if duration is None and state == "RUNNING":
             duration = (time.monotonic() - started) * 1000
-        current["card"].title = f"{agent_name} · {name} · {state}"
+        current["header"].update(f"{agent_name} · {name} · {state}")
         if arguments is not None:
             current["arguments"].update(_bounded_activity_value(arguments) or "—")
         if result is not None:
@@ -3545,7 +3570,6 @@ class CodingAgentApp(App[None]):
         # Keep the original placeholder mounted. Textual removes children
         # asynchronously, so removing and immediately remounting another
         # widget with the same ID can raise DuplicateIds.
-        self.query_one("#tool-calls-toggle", Collapsible).title = "Activity · Tool Calls"
         for child in list(feed.children):
             if child is not empty_state:
                 child.remove()
@@ -3556,6 +3580,7 @@ class CodingAgentApp(App[None]):
         self._tool_call_started_at.clear()
         self._announced_tool_calls.clear()
         self._active_tool_call_id = None
+        self.query_one("#tool-call-count", Static).update("Waiting for tool calls")
 
     def _show_activity_detail(self, item: dict[str, Any]) -> None:
         from rich.text import Text
@@ -3702,6 +3727,22 @@ class CodingAgentApp(App[None]):
         self.query_one("#activity-count", Static).update(
             f"{len(self._activity_order)} events · select a row for details"
         )
+        self.query_one("#tool-call-count", Static).update(
+            f"{len(self._tool_call_order)} tool calls"
+        )
+        latest = merged
+        current_event = self.query_one("#current-event", Static)
+        current_event.update(
+            f"EVENT  {latest.get('time', time.strftime('%H:%M:%S'))}  ·  "
+            f"{latest.get('agent', 'MAIN')}  ·  "
+            f"{latest.get('event', latest.get('tool', 'Activity'))}  ·  "
+            f"{latest.get('state', 'INFO')}"
+        )
+        state_color = {
+            "FAILED": "#fca5a5", "BLOCKED": "#fbbf24", "WARNING": "#fbbf24",
+            "RUNNING": "#7dd3fc", "DONE": "#86efac", "INFO": "#94a3b8",
+        }.get(str(latest.get("state", "INFO")).upper(), "#94a3b8")
+        current_event.styles.color = state_color
 
         if self._activity_follow_latest or self._selected_activity_id is None:
             self._selected_activity_id = visible_ids[-1] if visible_ids else None
@@ -4079,7 +4120,9 @@ class CodingAgentApp(App[None]):
         self.query_one(widget_id, Static).update(f"{label}: {state}")
 
     def _set_subagent_state(self, state: str, details: str) -> None:
-        self.query_one("#subagent-state", Static).update(f"Subagent: {state}")
+        panel = self.query_one("#subagent-panel")
+        panel.display = True
+        self.query_one("#subagent-state", Static).update(state.upper())
         self.query_one("#subagent-task", Static).update(details)
 
     def _set_subagent_task(self, task: str) -> None:
@@ -4105,7 +4148,7 @@ class CodingAgentApp(App[None]):
 
     def _update_context_indicator(self, data: dict[str, Any]) -> None:
         prompt = data.get("prompt_tokens")
-        window = data.get("context_window")
+        window = data.get("context_window") or data.get("configured_context_limit")
         remaining = data.get("remaining_tokens")
         try:
             percentage = _context_utilization_percentage(data)
@@ -4115,7 +4158,7 @@ class CodingAgentApp(App[None]):
         if prompt is None or window is None:
             label = "CTX —"
         else:
-            label = f"CTX {percentage}%"
+            label = f"CTX {self._fmt_int(prompt)} / {self._fmt_int(window)} · {percentage}%"
 
         indicator = self.query_one("#context-indicator", Static)
         indicator.update(label)

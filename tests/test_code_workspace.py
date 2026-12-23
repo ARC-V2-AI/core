@@ -224,14 +224,17 @@ def test_context_compaction_lifecycle_events_are_visible_in_activity_feed() -> N
     assert "Preparing context" in source
 
 
-def test_tool_calls_render_once_as_expandable_cards_inside_chat() -> None:
+def test_tool_calls_render_as_non_collapsible_inline_rows_inside_chat() -> None:
     app_path = Path(__file__).parents[1] / "src" / "arc" / "code" / "app.py"
     source = app_path.read_text(encoding="utf-8")
     assert 'id="chat-scroll"' in source
     assert 'id="tool-calls-panel"' in source
     assert 'id="tool-call-feed"' in source
     assert "def _upsert_tool_call" in source
-    assert "Collapsible(" in source
+    assert 'card = Vertical(header, body, classes="tool-call-card")' in source
+    assert 'id="current-event"' in source
+    assert 'current_event.update(' in source
+    assert "Collapsible(" not in source.split("def _upsert_tool_call", 1)[1].split("def _clear_tool_call_cards", 1)[0]
     assert "TOOL REQUESTED" not in source
     assert 'f"{agent_name} · TOOL {state}' not in source
     callback = source.split("def _trace_callback", 1)[1].split("def _upsert_tool_call", 1)[0]
@@ -251,6 +254,9 @@ def test_clear_tool_call_cards_reuses_placeholder_without_remounting_it() -> Non
         def remove(self) -> None:
             self.removed = True
 
+        def update(self, _value: str) -> None:
+            pass
+
     class FakeFeed:
         def __init__(self) -> None:
             self.placeholder = FakeWidget("tool-call-empty")
@@ -264,7 +270,7 @@ def test_clear_tool_call_cards_reuses_placeholder_without_remounting_it() -> Non
     class FakeApp:
         def __init__(self) -> None:
             self.feed = FakeFeed()
-            self.activity_summary = FakeWidget("tool-calls-toggle")
+            self.tool_call_count = FakeWidget("tool-call-count")
             self._tool_call_widgets = {"call-1": object()}
             self._tool_call_order = ["call-1"]
             self._tool_call_started_at = {"call-1": 1.0}
@@ -272,8 +278,8 @@ def test_clear_tool_call_cards_reuses_placeholder_without_remounting_it() -> Non
             self._active_tool_call_id = "call-1"
 
         def query_one(self, selector: str, _widget_type: type) -> FakeWidget | FakeFeed:
-            if selector == "#tool-calls-toggle":
-                return self.activity_summary
+            if selector == "#tool-call-count":
+                return self.tool_call_count
             assert selector == "#tool-call-feed"
             return self.feed
 
@@ -523,10 +529,16 @@ def test_arc_code_context_indicator_is_unambiguous_and_summarize_button_is_visib
     app_path = Path(__file__).parents[1] / "src" / "arc" / "code" / "app.py"
     source = app_path.read_text(encoding="utf-8")
     assert 'yield Button("Summarize", id="compact-now")' in source
-    assert 'label = f"CTX {percentage}%"' in source
+    assert 'label = f"CTX {self._fmt_int(prompt)} / {self._fmt_int(window)} · {percentage}%"' in source
     assert 'label = f"CTX {percentage}% · {self._fmt_int(remaining)} free"' not in source
-    assert "#stream-panel { height: 3;" in source
-    assert 'self.query_one("#tool-calls-toggle", Collapsible).title = "Activity · Tool Calls"' in source
+    assert "#stream-panel { height: 2; min-height: 2; max-height: 2;" in source
+    assert 'yield Static("CTX —", id="context-indicator")' in source
+    composer_footer = source.split('with Horizontal(id="buttons"):', 1)[1].split('with Vertical(id="side-pane"):', 1)[0]
+    assert 'id="context-indicator"' in composer_footer
+    assert 'id="current-event"' in source
+    assert 'yield Static("EVENT · waiting for activity", id="current-event"' in source
+    assert 'id="tool-call-heading"' in source
+    assert 'card = Vertical(header, body, classes="tool-call-card")' in source
 
 
 def test_arc_code_uses_harness_task_hud_without_tool_count_progress():
@@ -854,8 +866,8 @@ def test_topbar_controls_have_readable_height_and_compact_responsive_layout():
     assert "#topbar Select { height: 3; min-height: 3;" in source
     assert "#topbar Button {" in source
     assert 'HORIZONTAL_BREAKPOINTS = [(0, "-normal"), (100, "-wide"), (140, "-very-wide")]' in source
-    assert "Screen.-wide {" in source
-    assert "Screen.-normal {" in source
+    assert "Screen.-wide #project-label" in source
+    assert "Screen.-normal #settings-button" in source
     assert "@media (max-width:" not in source
     assert "#allow-shell, #share-network { width: 7; min-width: 7; height: 3; min-height: 3;" in source
 
@@ -932,6 +944,117 @@ def test_runtime_configuration_uses_shared_typed_constants():
     assert 'os.getenv("XDG_CURRENT_DESKTOP", "")' in source
     assert 'os.getenv("ARC_RUNTIME_URL"' not in source
     assert 'os.getenv("ARC_RUNTIME_N_CTX"' not in source
+
+
+def test_arc_code_topbar_exposes_modes_thinking_and_reasoning_visibility() -> None:
+    app_path = Path(__file__).parents[1] / "src" / "arc" / "code" / "app.py"
+    source = app_path.read_text(encoding="utf-8")
+    topbar = source.split('with Horizontal(id="topbar"):', 1)[1].split('with Vertical(id="chat-scroll"):', 1)[0]
+    assert '("Normal", "build")' in topbar
+    assert '("Autonomous", "work")' in topbar
+    assert '("Plan", "plan")' in topbar
+    assert '("Thinking · Off", "none")' in topbar
+    assert 'id="reasoning-effort"' in topbar
+    assert 'id="show-reasoning"' in topbar
+    assert 'id="settings-button"' in topbar
+    assert 'id="tool-strategy"' not in topbar
+    assert 'id="allow-shell"' not in topbar
+    assert 'id="share-network"' not in topbar
+
+
+def test_settings_drawer_groups_execution_model_runtime_sandbox_and_voice_controls() -> None:
+    app_path = Path(__file__).parents[1] / "src" / "arc" / "code" / "app.py"
+    source = app_path.read_text(encoding="utf-8")
+    drawer = source.split('with Vertical(id="settings-drawer"):', 1)[1].split('yield Footer()', 1)[0]
+    for heading in (
+        "EXECUTION & PERMISSIONS", "MODEL & CONTEXT", "THINKING & REASONING",
+        "RUNTIME & RESOURCES", "SANDBOX PACKAGES", "VOICE",
+    ):
+        assert heading in drawer
+    for control_id in (
+        "approval-mode", "tool-strategy", "allow-shell", "share-network",
+        "max-output", "context-limit", "subagent-context-limit",
+        "max-tool-call", "temperature", "overflow-policy",
+        "runtime-details", "memory-details", "token-status", "usage-status",
+        "voice-language", "voice-architecture",
+    ):
+        assert f'id="{control_id}"' in drawer
+    assert '#settings-drawer { width: 92;' in source
+
+
+def test_execution_modes_have_explicit_user_facing_behavior_descriptions() -> None:
+    source = (Path(__file__).parents[1] / "src" / "arc" / "code" / "app.py").read_text(encoding="utf-8")
+    assert "Normal · can ask whenever a decision or permission is needed." in source
+    assert "Autonomous · completes the task independently" in source
+    assert "Plan · research, compare and prepare a proposal" in source
+
+
+
+def test_subagent_panel_is_visible_inline_during_and_after_delegation() -> None:
+    app_path = Path(__file__).parents[1] / "src" / "arc" / "code" / "app.py"
+    source = app_path.read_text(encoding="utf-8")
+    chat = source.split('with Vertical(id="chat-scroll"):', 1)[1].split('with Vertical(id="stream-panel"):', 1)[0]
+    side = source.split('with Vertical(id="side-pane"):', 1)[1].split('with Vertical(id="settings-overlay-host"):', 1)[0]
+    assert 'with Vertical(id="subagent-panel"):' in chat
+    assert 'with Vertical(id="subagent-panel"):' not in side
+    assert 'panel.display = True' in source.split("def _set_subagent_state", 1)[1].split("def _set_subagent_task", 1)[0]
+    assert "#subagent-panel { display: none;" in source
+    assert 'id="subagent-preview"' in chat
+    assert 'id="subagent-context-panel"' in chat
+
+
+
+def test_terminal_ui_layout_keeps_chat_flexible_and_chrome_compact() -> None:
+    source = (Path(__file__).parents[1] / "src" / "arc" / "code" / "app.py").read_text(encoding="utf-8")
+    app_start = source.index("class CodingAgentApp")
+    css = source[source.index('CSS = """', app_start):].split('"""', 2)[1]
+    # The transcript must remain the flexible, scrollable center of the UI.
+    assert "#chat-scroll { height: 1fr; overflow-y: auto; }" in css
+    assert "#conversation { height: 1fr; min-height: 8;" in css
+    # Fixed chrome is deliberately compact, leaving room even in small terminal heights.
+    assert "#topbar { height: 3; min-height: 3;" in css
+    assert "#stream-panel { height: 2; min-height: 2; max-height: 2;" in css
+    assert "#task-hud { height: 3; min-height: 3; max-height: 3;" in css
+    assert "#composer { height: auto; min-height: 6; max-height: 11;" in css
+    assert "#prompt { height: 4; min-height: 3;" in css
+    assert "#tool-calls-panel { height: auto; min-height: 1; max-height: 5;" in css
+    assert "#context-indicator { width: auto; min-width: 16; max-width: 30;" in css
+
+
+def test_terminal_ui_has_unique_widget_ids_and_settings_can_shrink() -> None:
+    import re
+    source = (Path(__file__).parents[1] / "src" / "arc" / "code" / "app.py").read_text(encoding="utf-8")
+    ids = re.findall(r'id="([^"]+)"', source[source.index("class CodingAgentApp"):])
+    assert len(ids) == len(set(ids)), "duplicate Textual widget IDs make query_one/event routing ambiguous"
+    app_start = source.index("class CodingAgentApp")
+    css = source[source.index('CSS = """', app_start):].split('"""', 2)[1]
+    assert "#settings-drawer { width: 92; min-width: 0; max-width: 94%;" in css
+    assert "#settings-drawer Input, #settings-drawer Select { width: 1fr; min-width: 0;" in css
+    assert "#subagent-panel { display: none; height: auto; max-height: 12; min-height: 0;" in css
+    assert "#subagent-preview { height: auto; max-height: 5; min-height: 1;" in css
+
+
+
+
+def test_responsive_stylesheet_uses_flat_textual_selectors_not_nested_web_css():
+    source = (Path(__file__).parents[1] / "src" / "arc" / "code" / "app.py").read_text(encoding="utf-8")
+    app_start = source.index("class CodingAgentApp")
+    css = source[source.index('CSS = """', app_start):].split('"""', 2)[1]
+    assert "Screen.-wide #project-label" in css
+    assert "Screen.-normal #settings-button" in css
+    assert "Screen.-wide {\n        #" not in css
+    assert "Screen.-normal {\n        #" not in css
+
+
+def test_arc_code_uses_gallery_widgets_for_interactive_terminal_workflows():
+    source = (Path(__file__).parents[1] / "src" / "arc" / "code" / "app.py").read_text(encoding="utf-8")
+    imports = source.split("from textual.widgets import (", 1)[1].split(")", 1)[0]
+    for widget in ("Button", "Checkbox", "Collapsible", "DataTable", "Footer", "Header",
+                   "Input", "RichLog", "Select", "Static", "Switch", "TextArea"):
+        assert widget in imports
+    assert 'yield RichLog(id="conversation"' in source
+    assert 'yield TextArea("", id="prompt"' in source
+    assert 'with Collapsible(title="Full tool access"' in source
 
 
 def test_capability_map_prompts_proactive_activation_of_available_families() -> None:

@@ -284,3 +284,18 @@ def test_transcript_scroll_follow_pauses_and_resumes():
     pane.scroll_to_latest()
     assert pane.vertical_scroll == 120
     assert pane.follow_latest is True
+
+
+def test_usage_telemetry_preserves_actual_sdk_context_window():
+    app = object.__new__(TerminalCodeApp)
+    app.settings = CodeSettings(context_limit=16_384)
+    app._session_tokens = {"prompt": 0, "completion": 0, "total": 0}
+    app._context_prompt = None
+    app._context_window = 262_144
+    app._context_remaining = None
+
+    app._update_usage({"prompt_tokens": 12_000, "completion_tokens": 800})
+
+    assert app._context_prompt == 12_000
+    assert app._context_window == 262_144
+    assert app._context_remaining == 250_144

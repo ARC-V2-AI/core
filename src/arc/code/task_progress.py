@@ -56,6 +56,22 @@ def phase_for_tool(name: str, arguments: dict[str, Any] | None = None) -> str | 
     return None
 
 
+def is_stale_task_phase(current_phase: str | None, incoming_phase: str | None) -> bool:
+    """Reject delayed early-phase callbacks after a task has materially progressed.
+
+    Setup/implementation/test/preview/verification can legitimately loop between
+    each other (for example, fix after a failed test). Only stale understand and
+    discover callbacks are suppressed; they must never rewind a later phase.
+    """
+    current = str(current_phase or "").casefold()
+    incoming = str(incoming_phase or "").casefold()
+    protected = {
+        "plan", "setup", "implement", "test", "preview", "verify",
+        "waiting", "finish", "blocked",
+    }
+    return current in protected and incoming in {"understand", "discover"}
+
+
 def format_task_phase(phase: str | None) -> str:
     """Return a readable phase label with a safe fallback."""
     key = str(phase or "").casefold()

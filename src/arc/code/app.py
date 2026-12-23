@@ -70,7 +70,9 @@ from arc.code.capabilities import (
 )
 from arc.code.skills import format_skill_guidance, select_skills
 from arc.code.memory_context import _records as normalize_memory_records, load_task_memory_context, save_explicit_memory
-from arc.code.task_progress import format_capability_status, format_task_phase, phase_for_tool
+from arc.code.task_progress import (
+    format_capability_status, format_task_phase, is_stale_task_phase, phase_for_tool,
+)
 from arc.code.ui_protocol import normalize_plan_ui_spec
 from arc.code.workspace import (
     DOCUMENT_SUFFIXES, IGNORED_DIRS, TEXT_SUFFIXES, atomic_write_text,
@@ -2091,7 +2093,14 @@ class CodingAgentApp(App[None]):
     def _apply_task_phase(
         self, phase: str, *, next_action: str | None = None, reason: str | None = None
     ) -> None:
-        self._current_task_phase = str(phase or "understand").casefold()
+        incoming_phase = str(phase or "understand").casefold()
+        if is_stale_task_phase(self._current_task_phase, incoming_phase):
+            self._write_log(
+                f"Ignored stale task phase · {format_task_phase(incoming_phase)} after {format_task_phase(self._current_task_phase)}",
+                "#94a3b8",
+            )
+            return
+        self._current_task_phase = incoming_phase
         self._set_task_hud_stage(format_task_phase(self._current_task_phase))
         active: dict[str, Any] = {}
         if self.main_agent is not None:
@@ -2169,7 +2178,9 @@ class CodingAgentApp(App[None]):
         )[:180]
         self.query_one("#task-hud-goal", Static).update(self._current_task_goal)
         phase = stage or str(active.get("phase") or self._current_task_phase or "ready")
-        self._current_task_phase = str(phase).casefold()
+        incoming_phase = str(phase).casefold()
+        if not is_stale_task_phase(self._current_task_phase, incoming_phase):
+            self._current_task_phase = incoming_phase
         self._set_task_hud_stage(format_task_phase(self._current_task_phase))
         next_action = str(active.get("next_action") or "").strip()
         self.query_one("#task-next-action", Static).update(
@@ -3397,6 +3408,13 @@ class CodingAgentApp(App[None]):
             data = dict(event.data or {})
             phase = str(data.get("phase") or "implement")
             next_action = str(data.get("next_action") or "")
+            if is_stale_task_phase(self._current_task_phase, phase):
+                self.call_from_thread(
+                    self._write_log,
+                    f"Ignored stale task phase callback · {format_task_phase(phase)} after {format_task_phase(self._current_task_phase)}",
+                    "#94a3b8",
+                )
+                return
             self.call_from_thread(
                 self._apply_task_phase, phase,
                 next_action=next_action or None,
@@ -3741,11 +3759,9 @@ class CodingAgentApp(App[None]):
             arguments = data.get("arguments") or {}
             phase = phase_for_tool(name, arguments if isinstance(arguments, dict) else {})
             current_phase = str(self._current_task_phase or "ready")
-            # Do not let a routine read during implementation or verification
-            # roll the task HUD backwards to the initial Understand phase.
-            if phase == "understand" and current_phase not in {"ready", "understand", "discover"}:
-                phase = None
-            if phase == "discover" and current_phase in {"implement", "setup", "test", "preview", "verify"}:
+            # Centralized guard keeps delayed callbacks from any source from
+            # rolling an advanced task back to its initial phases.
+            if phase and is_stale_task_phase(current_phase, phase):
                 phase = None
             if agent_name == "MAIN" and phase:
                 setter = getattr(self.main_agent, "set_task_phase", None)

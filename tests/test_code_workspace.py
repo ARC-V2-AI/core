@@ -867,7 +867,7 @@ def test_topbar_controls_have_readable_height_and_compact_responsive_layout():
     assert "#topbar Button {" in source
     assert 'HORIZONTAL_BREAKPOINTS = [(0, "-normal"), (100, "-wide"), (140, "-very-wide")]' in source
     assert "Screen.-wide #project-label" in source
-    assert "Screen.-normal {" in source
+    assert "Screen.-normal #settings-button" in source
     assert "@media (max-width:" not in source
     assert "#allow-shell, #share-network { width: 7; min-width: 7; height: 3; min-height: 3;" in source
 

@@ -16,6 +16,7 @@ from arc.boot.boot import main as boot
 from arc.cli.control import boot_lock_is_held, request_control, wait_for_shutdown
 from arc.cli.logs import show_logs
 from arc.cli.status import request_status
+from arc.cli.self_update import upgrade_core_tool
 from arc.forge.types import ServiceSpec
 from arc.forge.forge import (
     DependencyInstallationDeclinedError,
@@ -178,15 +179,17 @@ def update(
     console.print()
     console.print("[bold cyan]ARC-V2[/bold cyan] [dim]· FORGE[/dim]")
     console.print("[dim]────────────────────────────────────────────────────[/dim]")
-    console.print("[bold]Updating installed ARC components[/bold]")
+    console.print("[bold]Updating ARC services, dependencies and Core[/bold]")
     console.print(
-        "[dim]All locked services are resolved together so uv can select "
-        "a consistent set of declared dependencies.[/dim]"
+        "[dim]Forge resolves all installed services together and upgrades their "
+        "declared Python dependencies in one operation, using the Service Runner "
+        "version required by the updated Core.[/dim]"
     )
     console.print()
 
     try:
         forge = Forge.from_env(autofix=autofix)
+        core_updated = upgrade_core_tool()
         updates = forge.update(
             confirm_dependencies=_confirm_dependency_installation,
         )
@@ -200,20 +203,34 @@ def update(
         _handle_cli_error(exc, debug=debug)
         raise SystemExit(1) from None
 
-    if not updates:
+    if updates:
+        table = Table(title="Updated ARC Services", header_style="bold")
+        table.add_column("Service", no_wrap=True)
+        table.add_column("Previous", no_wrap=True)
+        table.add_column("Current", no_wrap=True)
+
+        for service_id, previous, current in updates:
+            table.add_row(service_id, previous, current)
+
+        console.print(table)
+    else:
         console.print("[dim]No ARC services are installed.[/dim]")
-        return
 
-    table = Table(title="Updated ARC Services", header_style="bold")
-    table.add_column("Service", no_wrap=True)
-    table.add_column("Previous", no_wrap=True)
-    table.add_column("Current", no_wrap=True)
+    if core_updated:
+        console.print(
+            "[bold green]✓ ARC Core and its Python dependencies updated[/bold green]"
+        )
+        console.print(
+            "[yellow]Restart ARC to load the updated Core: run "
+            "`arc` or `arc code`.[/yellow]"
+        )
+    else:
+        console.print(
+            "[dim]Skipped ARC Core self-update: this installation is not managed "
+            "by uv tool (for example, a development checkout).[/dim]"
+        )
 
-    for service_id, previous, current in updates:
-        table.add_row(service_id, previous, current)
-
-    console.print(table)
-    console.print("[bold green]✓ ARC components updated[/bold green]")
+    console.print("[bold green]✓ ARC update completed[/bold green]")
 
 
 @app.command

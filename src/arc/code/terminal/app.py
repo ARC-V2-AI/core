@@ -25,7 +25,6 @@ from typing import Any
 from urllib.parse import unquote, urlparse
 
 from prompt_toolkit.application import Application
-from prompt_toolkit.buffer import Buffer
 from prompt_toolkit.formatted_text import ANSI, to_formatted_text
 from prompt_toolkit.key_binding import KeyBindings
 from prompt_toolkit.layout import HSplit, Layout, Window
@@ -161,13 +160,17 @@ class TerminalCodeApp:
         def _submit(event) -> None:
             self._handle_input(self.input_area.text)
 
-        @bindings.add("escape", "enter")
+        @bindings.add("c-j")
         def _newline(event) -> None:
             self.input_area.buffer.insert_text("\n")
 
         @bindings.add("c-c")
         def _cancel_or_clear(event) -> None:
-            if self._busy:
+            if self._pending_interaction is not None:
+                pending, self._pending_interaction = self._pending_interaction, None
+                pending.resolve("cancel" if pending.kind == "question" else "deny")
+                self._add_info("Pending interaction cancelled.")
+            elif self._busy:
                 self._cancel_requested = True
                 self.bridge.agent.cancel()
                 self._add_info("Cancellation requested…")

@@ -98,33 +98,34 @@ class SlashCommandCompleter(Completer):
 
         parts = text.split()
         command = parts[0].casefold()
-        if command in self.VALUES:
-            if len(parts) == 1 or text.endswith(" "):
-                argument_index = len(parts) - 1
-                prefix = ""
-            else:
-                argument_index = len(parts) - 1
-                prefix = parts[-1].casefold()
+        if command not in self.VALUES:
+            return
 
-            if command == "/settings" and argument_index >= 1:
+        if command == "/settings":
+            # While the first argument is being typed, complete setting names.
+            # Once a setting and a space exist, complete that setting's values.
+            if len(parts) == 1 or (len(parts) == 2 and not text.endswith(" ")):
+                prefix = parts[-1].casefold() if len(parts) == 2 else ""
+                options = self.VALUES[command]
+            else:
                 setting = parts[1].casefold() if len(parts) > 1 else ""
                 options = self.SETTING_VALUES.get(setting, [])
                 if setting == "voice_key":
                     return
-            elif command == "/settings":
-                options = self.VALUES[command]
-            else:
-                options = self.VALUES[command]
+                prefix = "" if text.endswith(" ") else parts[-1].casefold()
+        else:
+            prefix = "" if text.endswith(" ") else parts[-1].casefold()
+            options = self.VALUES[command]
 
-            for item in options:
-                value, description = item if isinstance(item, tuple) else (item, "")
-                if value.startswith(prefix):
-                    yield Completion(
-                        value[len(prefix):],
-                        start_position=-len(prefix),
-                        display=value,
-                        display_meta=description,
-                    )
+        for item in options:
+            value, description = item if isinstance(item, tuple) else (item, "")
+            if value.startswith(prefix):
+                yield Completion(
+                    value[len(prefix):],
+                    start_position=-len(prefix),
+                    display=value,
+                    display_meta=description,
+                )
 
 
 class KittyVoiceInput(Vt100Input):

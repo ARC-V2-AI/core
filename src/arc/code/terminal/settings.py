@@ -42,7 +42,10 @@ class CodeSettings:
             return cls()
         allowed = {field for field in cls.__dataclass_fields__}
         values = {key: value for key, value in raw.items() if key in allowed}
-        settings = cls(**values)
+        try:
+            settings = cls(**values)
+        except (TypeError, ValueError):
+            return cls()
         settings.validate()
         return settings
 
@@ -55,11 +58,21 @@ class CodeSettings:
             self.voice_mode = "toggle"
         if not isinstance(self.voice_key, str) or not self.voice_key.strip():
             self.voice_key = "c-r"
-        self.context_limit = max(4_096, min(int(self.context_limit), 262_144))
-        self.max_output_tokens = max(128, min(int(self.max_output_tokens), 16_384))
-        self.max_tool_call_tokens = max(256, min(int(self.max_tool_call_tokens), 16_384))
+        for name, lower, upper, fallback in (
+            ("context_limit", 4_096, 262_144, 16_384),
+            ("max_output_tokens", 128, 16_384, 2_048),
+            ("max_tool_call_tokens", 256, 16_384, 4_096),
+        ):
+            try:
+                raw = int(getattr(self, name))
+            except (TypeError, ValueError, OverflowError):
+                raw = fallback
+            setattr(self, name, max(lower, min(raw, upper)))
         if self.voice_language not in {"de", "en", "auto"}:
             self.voice_language = "de"
+        for name in ("memory_enabled", "notes_enabled", "mouse_enabled"):
+            if not isinstance(getattr(self, name), bool):
+                setattr(self, name, True)
 
     def save(self, path: Path | None = None) -> Path:
         self.validate()

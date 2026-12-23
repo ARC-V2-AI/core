@@ -182,17 +182,17 @@ def update(
     console.print("[bold]Updating ARC services, dependencies and Core[/bold]")
     console.print(
         "[dim]Forge resolves all installed services together and upgrades their "
-        "declared Python dependencies in one operation. ARC Core is updated "
-        "after the service runtime.[/dim]"
+        "declared Python dependencies in one operation, using the Service Runner "
+        "version required by the updated Core.[/dim]"
     )
     console.print()
 
     try:
         forge = Forge.from_env(autofix=autofix)
+        core_updated = upgrade_core_tool()
         updates = forge.update(
             confirm_dependencies=_confirm_dependency_installation,
         )
-        core_updated = upgrade_core_tool()
     except KeyboardInterrupt:
         console.print("[yellow]Update interrupted by user.[/yellow]")
         raise SystemExit(130) from None

@@ -776,11 +776,20 @@ class TerminalCodeApp:
                     "class:tool-done" if entry.state == "DONE" else "class:tool"
                 )
                 duration = f"  {entry.duration_ms:.0f} ms" if entry.duration_ms is not None else ""
-                fragments.append((
+                tool_has_details = (
+                    entry.arguments is not None or entry.result is not None or entry.error is not None
+                )
+                tool_fragment = (
                     style,
                     f"\n{entry.label}  {entry.state}{duration}",
-                    lambda mouse_event, key=entry.identifier: self._handle_card_mouse_event(mouse_event, key),
-                ))
+                )
+                if tool_has_details:
+                    fragments.append((
+                        *tool_fragment,
+                        lambda mouse_event, key=entry.identifier: self._handle_card_mouse_event(mouse_event, key),
+                    ))
+                else:
+                    fragments.append(tool_fragment)
                 if entry.expanded:
                     if entry.arguments is not None:
                         fragments.extend([("class:muted", "\n  ARGUMENTS\n"), ("", self._render_json(entry.arguments) + "\n")])
@@ -1072,14 +1081,31 @@ class TerminalCodeApp:
             self._handle_settings(args)
         elif name == "/tools":
             active = set(self.bridge.agent.available_tool_names)
-            lines = ["Available ARC Code tools:"]
+            capability_for_tool = {
+                tool_name: capability
+                for capability, names in self.bridge._capability_tools.items()
+                for tool_name in names
+            }
+            lines = ["Core tools"]
+            for tool_name in self.bridge._base_tools:
+                lines.append(f"  {tool_name:<24} LOADED")
+            lines.append("On-demand tools")
             for tool_name in self.bridge.agent.tools:
-                state = "LOADED" if tool_name in active else "REGISTERED · NOT EXPOSED"
-                if tool_name == "run_command" and not self._permissions["shell"]:
-                    state = "LOADED · SHELL PERMISSION REQUIRED"
-                if tool_name == "install_dependency" and not self._permissions["network"]:
-                    state = "LOADED · SHELL + NETWORK PERMISSION REQUIRED"
+                if tool_name in self.bridge._base_tools:
+                    continue
+                capability = capability_for_tool.get(tool_name)
+                if tool_name in active:
+                    state = "LOADED"
+                elif capability:
+                    state = f"ON REQUEST · {capability}"
+                else:
+                    state = "REGISTERED"
+                if tool_name == "run_command" and tool_name in active and not self._permissions["shell"]:
+                    state = "LOADED · SHELL PROMPT ON USE"
+                if tool_name == "install_dependency" and tool_name in active and not self._permissions["network"]:
+                    state = "LOADED · SHELL + NETWORK PROMPT ON USE"
                 lines.append(f"  {tool_name:<24} {state}")
+            lines.append("browser_inspect is loaded; external URLs trigger a Network prompt.")
             self._add_info("\n".join(lines))
         elif name == "/status":
             self._add_info(

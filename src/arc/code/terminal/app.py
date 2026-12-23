@@ -1,0 +1,907 @@
+"""Prompt Toolkit + Rich terminal interface for ARC Code.
+
+This module owns only terminal presentation and input. Agent orchestration,
+tool execution, sessions, Memory, Notes, context budgeting and sandboxing are
+delegated to :class:`AgentBridge` and the Inference Client SDK.
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import re
+import shlex
+import shutil
+import signal
+import subprocess
+import threading
+import time
+import uuid
+from dataclasses import dataclass, field
+from io import StringIO
+from pathlib import Path
+from typing import Any
+from urllib.parse import unquote, urlparse
+
+from prompt_toolkit.application import Application
+from prompt_toolkit.buffer import Buffer
+from prompt_toolkit.formatted_text import ANSI, to_formatted_text
+from prompt_toolkit.key_binding import KeyBindings
+from prompt_toolkit.layout import HSplit, Layout, Window
+from prompt_toolkit.layout.controls import FormattedTextControl
+from prompt_toolkit.layout.dimension import Dimension
+from prompt_toolkit.layout.scrollable_pane import ScrollablePane
+from prompt_toolkit.styles import Style
+from prompt_toolkit.widgets import TextArea
+from rich.console import Console
+from rich.markdown import Markdown
+
+from arc_v2_inference_client import AgentEvent, StreamEvent
+from arc.code.workspace import is_sensitive_path
+from .bridge import AgentBridge, Interaction
+from .settings import CodeSettings
+
+
+@dataclass(slots=True)
+class DisplayEntry:
+    kind: str
+    content: str = ""
+    identifier: str = field(default_factory=lambda: uuid.uuid4().hex)
+    label: str = ""
+    state: str = ""
+    arguments: Any = None
+    result: Any = None
+    error: str | None = None
+    duration_ms: float | None = None
+    expanded: bool = False
+
+
+class TerminalCodeApp:
+    """Small coding-agent terminal UI with a single input and transcript."""
+
+    def __init__(self, workspace: Path, url: str | None = None) -> None:
+        self.workspace = workspace.expanduser().resolve()
+        self.settings = CodeSettings.load()
+        self._events: asyncio.Queue[tuple[str, Any]] | None = None
+        self._worker: threading.Thread | None = None
+        self._busy = False
+        self._cancel_requested = False
+        self._pending_interaction: Interaction | None = None
+        self._recording: subprocess.Popen[bytes] | None = None
+        self._recording_path: Path | None = None
+        self._recording_started = 0.0
+        self._transcribing = False
+        self._context_prompt: int | None = None
+        self._context_window: int = self.settings.context_limit
+        self._context_remaining: int | None = None
+        self._task_phase = "READY"
+        self._permissions = {"shell": False, "network": False}
+        self._entries: list[DisplayEntry] = []
+        self._tool_entries: dict[str, DisplayEntry] = {}
+        self._current_text: DisplayEntry | None = None
+        self._current_reasoning: DisplayEntry | None = None
+        self._attachments: list[Path] = []
+        self._session_tokens = {"prompt": 0, "completion": 0, "total": 0}
+        self._settings_menu = False
+        self._voice_key = self.settings.voice_key
+        self._voice_binding_warning: str | None = None
+
+        self.bridge = AgentBridge(
+            self.workspace,
+            settings=self.settings,
+            emit=self._emit_bridge_event,
+            request_interaction=self._request_interaction,
+            runtime_url=url,
+        )
+
+        self.input_area = TextArea(
+            text="",
+            multiline=True,
+            focusable=True,
+            height=Dimension(min=1, preferred=3, max=6),
+            prompt="› ",
+            scrollbar=False,
+            wrap_lines=True,
+        )
+        self.key_bindings = self._build_key_bindings()
+        self.output_control = FormattedTextControl(self._render_transcript, focusable=True)
+        self.header_control = FormattedTextControl(self._render_header)
+        self.status_control = FormattedTextControl(self._render_status)
+        self.interaction_control = FormattedTextControl(self._render_interaction)
+        root = HSplit([
+            Window(self.header_control, height=1, style="class:header"),
+            Window(height=1, char="─", style="class:separator"),
+            ScrollablePane(
+                Window(
+                    self.output_control,
+                    wrap_lines=True,
+                    always_hide_cursor=True,
+                    style="class:output",
+                ),
+                show_scrollbar=False,
+                keep_cursor_visible=False,
+            ),
+            Window(self.interaction_control, height=Dimension(min=0, preferred=5, max=9)),
+            Window(height=1, char="─", style="class:separator"),
+            Window(self.input_area.control, height=Dimension(min=1, preferred=3, max=6), style="class:input"),
+            Window(self.status_control, height=1, style="class:status"),
+        ])
+        self.application: Application[Any] = Application(
+            layout=Layout(root, focused_element=self.input_area),
+            key_bindings=self.key_bindings,
+            style=Style.from_dict({
+                "header": "bold #8bd5ff",
+                "separator": "#34445a",
+                "output": "#d7deea",
+                "input": "bg:#172033 #f2f5fa",
+                "status": "#9aa9bd",
+                "user": "bold #d7deea",
+                "assistant": "bold #86efac",
+                "tool": "bold #80c8ff",
+                "tool-done": "#86efac",
+                "tool-failed": "#fca5a5",
+                "reasoning": "#b9a2ff",
+                "muted": "#8292a8",
+                "warning": "#fbbf24",
+                "interaction": "bold #fbbf24",
+                "recording": "bold #fb7185",
+            }),
+            full_screen=True,
+            mouse_support=self.settings.mouse_enabled,
+            erase_when_done=False,
+            min_redraw_interval=0.03,
+            max_render_postpone_time=0.03,
+        )
+
+    def _build_key_bindings(self) -> KeyBindings:
+        bindings = KeyBindings()
+
+        @bindings.add("enter")
+        def _submit(event) -> None:
+            self._handle_input(self.input_area.text)
+
+        @bindings.add("escape", "enter")
+        def _newline(event) -> None:
+            self.input_area.buffer.insert_text("\n")
+
+        @bindings.add("c-c")
+        def _cancel_or_clear(event) -> None:
+            if self._busy:
+                self._cancel_requested = True
+                self.bridge.agent.cancel()
+                self._add_info("Cancellation requested…")
+            else:
+                self.input_area.buffer.reset()
+
+        @bindings.add("c-d")
+        def _exit(event) -> None:
+            if not self.input_area.text.strip() and not self._busy:
+                event.app.exit()
+
+        @bindings.add(self._voice_key)
+        def _voice(event) -> None:
+            self._toggle_voice_recording()
+
+        @bindings.add("c-l")
+        def _redraw(event) -> None:
+            self.application.invalidate()
+
+        @bindings.add("up")
+        def _history_up(event) -> None:
+            if not self.input_area.text:
+                event.app.layout.focus(self.input_area)
+                return
+            event.current_buffer.cursor_up()
+
+        return bindings
+
+    def _emit_bridge_event(self, event: dict[str, Any]) -> None:
+        if self._events is not None:
+            self._events.put_nowait(("bridge", event))
+            if self.application.is_running:
+                self.application.invalidate()
+
+    def _request_interaction(self, interaction: Interaction) -> None:
+        if self._events is None:
+            interaction.resolve("deny")
+            return
+        self._events.put_nowait(("interaction", interaction))
+        if self.application.is_running:
+            self.application.invalidate()
+        interaction.wait()
+
+    async def run(self) -> None:
+        self._events = asyncio.Queue()
+        self._add_info(
+            "ARC Code · prompt_toolkit + Rich · Inference Client SDK\n"
+            f"Workspace: {self.workspace}"
+        )
+        self._add_info(
+            "Memory " + ("ON" if self.settings.memory_enabled else "OFF")
+            + " · Notes " + ("ON" if self.settings.notes_enabled else "OFF")
+            + " · Ctrl+R voice · /help for commands"
+        )
+        pump = asyncio.create_task(self._event_pump())
+        try:
+            await self.application.run_async()
+        finally:
+            pump.cancel()
+            if self._recording is not None:
+                self._stop_recording_process()
+            self.bridge.close()
+
+    async def _event_pump(self) -> None:
+        assert self._events is not None
+        while True:
+            changed = False
+            for _ in range(250):
+                try:
+                    kind, payload = self._events.get_nowait()
+                except asyncio.QueueEmpty:
+                    break
+                if kind == "sdk":
+                    self._handle_sdk_event(payload)
+                elif kind == "bridge":
+                    self._handle_bridge_event(payload)
+                elif kind == "interaction":
+                    self._pending_interaction = payload
+                    self._add_info(f"Waiting for you · {payload.title}")
+                elif kind == "worker_done":
+                    self._busy = False
+                    self._current_text = None
+                    self._current_reasoning = None
+                    if payload:
+                        self._add_warning(str(payload))
+                    else:
+                        self._add_info("Turn complete.")
+                elif kind == "voice_text":
+                    self._transcribing = False
+                    transcript = str(payload or "").strip()
+                    if transcript:
+                        current = self.input_area.text.rstrip()
+                        self.input_area.text = (current + ("\n" if current else "") + transcript)
+                        self.input_area.buffer.cursor_position = len(self.input_area.text)
+                        self._add_info("Voice transcription ready · review and press Enter.")
+                    else:
+                        self._add_warning("No speech was recognized.")
+                elif kind == "voice_error":
+                    self._transcribing = False
+                    self._add_warning(str(payload))
+                changed = True
+            if changed:
+                self.application.invalidate()
+            await asyncio.sleep(0.035)
+
+    def _handle_bridge_event(self, event: dict[str, Any]) -> None:
+        kind = event.get("type")
+        if kind == "warning":
+            self._add_warning(str(event.get("message", "Warning")))
+        elif kind == "info":
+            self._add_info(str(event.get("message", "")))
+        elif kind == "review":
+            review = event.get("review") or {}
+            self._add_info("Auto Review · " + ("APPROVED" if review.get("approved") else "REJECTED"))
+            self._add_info(str(review.get("reason", "")))
+
+    def _handle_sdk_event(self, event: Any) -> None:
+        if isinstance(event, StreamEvent):
+            if event.text:
+                if self._current_text is None:
+                    self._current_text = DisplayEntry("assistant")
+                    self._entries.append(self._current_text)
+                self._current_text.content = (self._current_text.content + event.text)[-60_000:]
+            if event.reasoning:
+                if self._current_reasoning is None:
+                    self._current_reasoning = DisplayEntry(
+                        "reasoning", label="Model reasoning", expanded=False
+                    )
+                    self._entries.append(self._current_reasoning)
+                self._current_reasoning.content = (
+                    self._current_reasoning.content + event.reasoning
+                )[-20_000:]
+            data = event.data if isinstance(event.data, dict) else {}
+            usage = data.get("usage")
+            if isinstance(usage, dict):
+                self._update_usage(usage)
+            return
+        if not isinstance(event, AgentEvent):
+            return
+        data = dict(event.data or {})
+        if event.type == "tool_call_started":
+            call_id = str(data.get("call_id") or uuid.uuid4().hex)
+            entry = self._tool_entries.get(call_id)
+            if entry is None:
+                entry = DisplayEntry(
+                    "tool",
+                    identifier=call_id,
+                    label=str(data.get("name") or "tool"),
+                    state="RUNNING",
+                    arguments=data.get("arguments"),
+                    expanded=False,
+                )
+                self._tool_entries[call_id] = entry
+                self._entries.append(entry)
+            else:
+                entry.state = "RUNNING"
+                entry.arguments = data.get("arguments", entry.arguments)
+        elif event.type == "tool_call_completed":
+            call_id = str(data.get("call_id") or "")
+            entry = self._tool_entries.get(call_id)
+            if entry is not None:
+                entry.state = "DONE" if data.get("success") else "FAILED"
+                entry.result = data.get("result")
+                entry.error = str(data.get("error")) if data.get("error") else None
+                entry.duration_ms = data.get("duration_ms")
+        elif event.type == "tool_call_incomplete":
+            self._add_warning("Tool call was incomplete; the SDK is recovering the request.")
+        elif event.type == "task_phase_changed":
+            self._task_phase = str(data.get("phase") or self._task_phase).upper()
+        elif event.type == "context_usage_updated":
+            self._context_prompt = self._safe_int(data.get("prompt_tokens"))
+            self._context_window = self._safe_int(data.get("context_window")) or self.settings.context_limit
+            self._context_remaining = self._safe_int(data.get("remaining_tokens"))
+        elif event.type in {"context_compaction_started", "context_manual_compaction_requested"}:
+            self._task_phase = "COMPACTING"
+        elif event.type == "context_compaction_completed":
+            self._task_phase = "READY"
+            self._add_info("Context compacted.")
+        elif event.type in {"context_compaction_failed", "context_reseed_failed"}:
+            self._add_warning(str(data.get("message") or "Context compaction failed."))
+
+    def _update_usage(self, usage: dict[str, Any]) -> None:
+        prompt = self._safe_int(usage.get("prompt_tokens"))
+        completion = self._safe_int(usage.get("completion_tokens"))
+        total = self._safe_int(usage.get("total_tokens")) or (prompt + completion)
+        self._session_tokens["prompt"] = prompt
+        self._session_tokens["completion"] = completion
+        self._session_tokens["total"] = total
+        self._context_prompt = prompt
+        self._context_window = self.settings.context_limit
+        self._context_remaining = max(0, self._context_window - prompt)
+
+    @staticmethod
+    def _safe_int(value: Any) -> int | None:
+        try:
+            return max(0, int(value)) if value is not None else None
+        except (TypeError, ValueError, OverflowError):
+            return None
+
+    def _add_info(self, message: str) -> None:
+        self._entries.append(DisplayEntry("info", content=message))
+        self._trim_entries()
+
+    def _add_warning(self, message: str) -> None:
+        self._entries.append(DisplayEntry("warning", content=message))
+        self._trim_entries()
+
+    def _trim_entries(self) -> None:
+        if len(self._entries) > 160:
+            removed = self._entries[:-160]
+            self._entries = self._entries[-160:]
+            for entry in removed:
+                self._tool_entries.pop(entry.identifier, None)
+
+    def _toggle_card(self, identifier: str) -> None:
+        for entry in self._entries:
+            if entry.identifier == identifier:
+                entry.expanded = not entry.expanded
+                self.application.invalidate()
+                return
+
+    def _rich_fragments(self, text: str) -> list[tuple[str, str]]:
+        if not text:
+            return []
+        stream = StringIO()
+        width = shutil.get_terminal_size((100, 24)).columns - 4
+        console = Console(
+            file=stream,
+            force_terminal=True,
+            color_system="truecolor",
+            width=max(40, width),
+            highlight=False,
+            soft_wrap=True,
+        )
+        console.print(Markdown(text))
+        return list(to_formatted_text(ANSI(stream.getvalue())))
+
+    @staticmethod
+    def _render_json(value: Any, limit: int = 6_000) -> str:
+        if value is None:
+            return "—"
+        try:
+            rendered = json.dumps(value, ensure_ascii=False, indent=2, default=str)
+        except (TypeError, ValueError):
+            rendered = str(value)
+        if len(rendered) > limit:
+            rendered = rendered[:limit] + "\n… [truncated]"
+        return rendered
+
+    def _render_transcript(self):
+        fragments: list[Any] = []
+        for entry in self._entries:
+            if entry.kind == "user":
+                fragments.extend([("class:user", "\n› "), ("", entry.content + "\n")])
+            elif entry.kind == "assistant":
+                fragments.extend([("class:assistant", "\nARC\n")])
+                fragments.extend(self._rich_fragments(entry.content))
+                fragments.append(("", "\n"))
+            elif entry.kind == "reasoning":
+                arrow = "▾" if entry.expanded else "▸"
+                fragments.append((
+                    "class:reasoning",
+                    f"\n{arrow} Model reasoning ({len(entry.content)} chars) · click to expand",
+                    lambda app, mouse_event, key=entry.identifier: self._toggle_card(key),
+                ))
+                if entry.expanded:
+                    fragments.extend([("", "\n"), *self._rich_fragments(entry.content), ("", "\n")])
+            elif entry.kind == "tool":
+                arrow = "▾" if entry.expanded else "▸"
+                style = "class:tool-failed" if entry.state == "FAILED" else (
+                    "class:tool-done" if entry.state == "DONE" else "class:tool"
+                )
+                duration = f" · {entry.duration_ms:.0f} ms" if entry.duration_ms is not None else ""
+                fragments.append((
+                    style,
+                    f"\n{arrow} {entry.label} · {entry.state}{duration} · click to expand",
+                    lambda app, mouse_event, key=entry.identifier: self._toggle_card(key),
+                ))
+                if entry.expanded:
+                    if entry.arguments is not None:
+                        fragments.extend([("class:muted", "\n  ARGUMENTS\n"), ("", self._render_json(entry.arguments) + "\n")])
+                    if entry.error:
+                        fragments.extend([("class:tool-failed", "  ERROR\n"), ("", entry.error + "\n")])
+                    elif entry.result is not None:
+                        fragments.extend([("class:muted", "  RESULT\n"), ("", self._render_json(entry.result) + "\n")])
+            elif entry.kind == "warning":
+                fragments.extend([("class:warning", "\n! "), ("", entry.content + "\n")])
+            else:
+                fragments.extend([("class:muted", "\n· "), ("", entry.content + "\n")])
+        if self._current_reasoning is not None and not self._current_reasoning.content:
+            fragments.append(("class:muted", "\nThinking…"))
+        return fragments
+
+    def _render_header(self):
+        mode = self.settings.mode.upper()
+        memory = "MEM" if self.settings.memory_enabled else "MEM OFF"
+        notes = "NOTES" if self.settings.notes_enabled else "NOTES OFF"
+        return [
+            ("class:header", " ARC CODE "),
+            ("class:muted", f"· {self.workspace.name}"),
+            ("class:muted", f" · {mode} · {self.settings.thinking.upper()} · {memory} · {notes}"),
+        ]
+
+    def _render_interaction(self):
+        request = self._pending_interaction
+        if request is None:
+            return []
+        pieces: list[tuple[str, str]] = [
+            ("class:interaction", f"\n{request.title}\n"),
+            ("", request.message + "\n"),
+        ]
+        if request.detail:
+            pieces.append(("class:muted", request.detail + "\n"))
+        if request.options:
+            pieces.append(("class:interaction", "  " + "   ".join(
+                f"{index + 1}) {option.replace('_', ' ').title()}"
+                for index, option in enumerate(request.options)
+            ) + "\n"))
+        pieces.append(("class:muted", "Enter a choice or response · /cancel to decline\n"))
+        return pieces
+
+    def _render_status(self):
+        if self._recording is not None and self._recording.poll() is None:
+            elapsed = max(0, int(time.monotonic() - self._recording_started))
+            left = f"● REC {elapsed // 60:02d}:{elapsed % 60:02d}"
+        elif self._transcribing:
+            left = "Transcribing voice…"
+        elif self._pending_interaction:
+            left = "Waiting for your decision"
+        elif self._busy:
+            left = self._task_phase
+        else:
+            left = "Ready"
+        if self._context_prompt is None:
+            context = "CTX —"
+        else:
+            percentage = int(self._context_prompt / max(1, self._context_window) * 100)
+            context = f"CTX {self._context_prompt:,}/{self._context_window:,} · {percentage}%"
+        permissions = "SHELL ON" if self._permissions["shell"] else "SHELL OFF"
+        network = "NET ON" if self._permissions["network"] else "NET OFF"
+        return [
+            ("class:recording" if left.startswith("● REC") else "class:status", f" {left} "),
+            ("class:muted", "· "),
+            ("class:status", f"{context} · {permissions} · {network} · {self._voice_key.upper()} voice "),
+        ]
+
+    def _handle_input(self, raw: str) -> None:
+        value = raw.strip()
+        if not value:
+            return
+        self.input_area.text = ""
+        if self._pending_interaction is not None:
+            self._resolve_interaction(value)
+            return
+        if self._busy:
+            self._add_warning("The agent is working. Wait for the current turn or press Ctrl+C to cancel.")
+            return
+        if value.startswith("/"):
+            self._handle_command(value)
+            self.application.invalidate()
+            return
+        self._submit_prompt(value)
+
+    def _resolve_interaction(self, value: str) -> None:
+        request = self._pending_interaction
+        if request is None:
+            return
+        normalized = value.strip()
+        if normalized.casefold() in {"/cancel", "cancel", "q"}:
+            selected = "cancel" if request.kind == "question" else "deny"
+        elif request.kind == "question":
+            if request.options == ("reply", "cancel"):
+                selected = normalized
+            else:
+                selected = self._choose_option(normalized, request.options)
+                if selected is None:
+                    self._add_warning("Invalid choice. Enter the option number or its text.")
+                    return
+        else:
+            aliases = {
+                "y": "allow", "yes": "allow", "1": "allow", "allow": "allow",
+                "n": "deny", "no": "deny", "2": "deny", "deny": "deny",
+                "r": "review", "3": "review", "review": "review",
+            }
+            selected = aliases.get(normalized.casefold())
+            if selected not in request.options:
+                self._add_warning("Choose an available option: " + ", ".join(request.options))
+                return
+        self._pending_interaction = None
+        request.resolve(selected)
+        self._add_info("Response submitted.")
+        self.application.invalidate()
+
+    @staticmethod
+    def _choose_option(value: str, options: tuple[str, ...]) -> str | None:
+        normalized = value.casefold()
+        if normalized.isdigit():
+            index = int(normalized) - 1
+            return options[index] if 0 <= index < len(options) else None
+        return next((option for option in options if option.casefold() == normalized), None)
+
+    def _submit_prompt(self, prompt: str) -> None:
+        self._worker = threading.Thread(
+            target=self._run_agent_turn, args=(prompt,), daemon=True, name="arc-code-agent"
+        )
+        self._busy = True
+        self._cancel_requested = False
+        self._entries.append(DisplayEntry("user", content=prompt))
+        self._current_text = DisplayEntry("assistant")
+        self._entries.append(self._current_text)
+        self._trim_entries()
+        self._worker.start()
+        self.application.invalidate()
+
+    def _run_agent_turn(self, prompt: str) -> None:
+        try:
+            attachments, cleaned = self._extract_dropped_paths(prompt)
+            if attachments:
+                blocks = self._read_attachments(attachments)
+                if blocks:
+                    prompt = cleaned + "\n\nATTACHED FILE CONTENT\n" + "\n\n".join(blocks)
+            for event in self.bridge.stream(prompt):
+                if self._events is not None:
+                    self._events.put_nowait(("sdk", event))
+        except Exception as exc:
+            if self._events is not None:
+                self._events.put_nowait(("worker_done", f"{type(exc).__name__}: {exc}"))
+            return
+        if self._events is not None:
+            self._events.put_nowait(("worker_done", None))
+
+    def _extract_dropped_paths(self, prompt: str) -> tuple[list[Path], str]:
+        paths: list[Path] = []
+        kept: list[str] = []
+        for line in prompt.splitlines():
+            candidate_text = line.strip().strip('"').strip("'")
+            parsed = urlparse(candidate_text)
+            if parsed.scheme == "file":
+                candidate_text = unquote(parsed.path)
+            candidate = Path(candidate_text).expanduser()
+            try:
+                if candidate.is_file():
+                    resolved = candidate.resolve()
+                    if resolved not in paths:
+                        paths.append(resolved)
+                    continue
+            except OSError:
+                pass
+            kept.append(line)
+        return paths, "\n".join(kept).strip()
+
+    def _read_attachments(self, paths: list[Path]) -> list[str]:
+        blocks: list[str] = []
+        total_chars = 0
+        for path in paths[:5]:
+            if path.stat().st_size > 20 * 1024 * 1024:
+                self._add_warning(f"Attachment skipped (over 20 MiB): {path.name}")
+                continue
+            if is_sensitive_path(path):
+                self._add_warning(f"Attachment skipped (sensitive path): {path.name}")
+                continue
+            try:
+                processed = self.bridge.client.files.read(path, profile="agent", compression_level=1)
+                extracted = str(getattr(processed, "text", "") or "").strip()
+                budget = max(0, 20_000 - total_chars)
+                if not budget:
+                    break
+                extracted = extracted[:budget]
+                total_chars += len(extracted)
+                blocks.append(
+                    f"[ATTACHED FILE: {path.name} | {getattr(processed, 'detected_kind', 'file')} | "
+                    f"{getattr(processed, 'mime_type', 'unknown')}]\n{extracted}\n[END ATTACHMENT]"
+                )
+                self._attachments.append(path)
+                self._add_info(f"Attached {path.name}")
+            except Exception as exc:
+                self._add_warning(f"Could not read attachment {path.name}: {type(exc).__name__}: {exc}")
+        return blocks
+
+    def _handle_command(self, command: str) -> None:
+        try:
+            parts = shlex.split(command)
+        except ValueError as exc:
+            self._add_warning(str(exc))
+            return
+        name = parts[0].casefold()
+        args = parts[1:]
+        if name in {"/exit", "/quit"}:
+            if self._busy:
+                self._add_warning("Wait for the running task or press Ctrl+C to cancel it first.")
+            else:
+                self.application.exit()
+        elif name == "/help":
+            self._add_info(
+                "Commands: /help · /settings · /mode plan|build|auto · /thinking auto|none|low|medium|high "
+                "· /tools · /status · /compact · /attach PATH · /voice · /clear · /exit"
+            )
+        elif name == "/mode":
+            if not args:
+                self._add_info("Mode: " + self.settings.mode)
+            else:
+                try:
+                    self.bridge.set_mode(args[0].casefold())
+                    self.settings.save()
+                    self._add_info("Mode set to " + self.settings.mode.upper())
+                except ValueError as exc:
+                    self._add_warning(str(exc))
+        elif name == "/thinking":
+            if not args:
+                self._add_info("Thinking: " + self.settings.thinking)
+            elif args[0].casefold() in {"auto", "none", "low", "medium", "high"}:
+                self.settings.thinking = args[0].casefold()
+                self.settings.save()
+                self._add_info("Thinking effort: " + self.settings.thinking)
+            else:
+                self._add_warning("Usage: /thinking auto|none|low|medium|high")
+        elif name == "/settings":
+            self._handle_settings(args)
+        elif name == "/tools":
+            active = set(self.bridge.agent.available_tool_names)
+            lines = ["Available ARC Code tools:"]
+            for tool_name in self.bridge.agent.tools:
+                state = "LOADED" if tool_name in active else "REGISTERED · NOT EXPOSED"
+                if tool_name == "run_command" and not self._permissions["shell"]:
+                    state = "LOADED · SHELL PERMISSION REQUIRED"
+                if tool_name == "install_dependency" and not self._permissions["network"]:
+                    state = "LOADED · SHELL + NETWORK PERMISSION REQUIRED"
+                lines.append(f"  {tool_name:<24} {state}")
+            self._add_info("\n".join(lines))
+        elif name == "/status":
+            self._add_info(
+                f"Mode: {self.settings.mode}\nThinking: {self.settings.thinking}\n"
+                f"Memory: {'on' if self.settings.memory_enabled else 'off'} · "
+                f"Notes: {'on' if self.settings.notes_enabled else 'off'}\n"
+                f"Shell: {'granted for this session' if self._permissions['shell'] else 'off'} · "
+                f"Network: {'granted for this session' if self._permissions['network'] else 'off'}\n"
+                f"Session: {self.bridge.session_id}\nWorkspace: {self.workspace}"
+            )
+        elif name == "/compact":
+            if self._busy:
+                self._add_warning("Wait until the current turn finishes before compacting.")
+            else:
+                try:
+                    result = self.bridge.compact()
+                    self._add_info("Context compacted." if result.get("compacted") else "No complete old turns were available to compact.")
+                except Exception as exc:
+                    self._add_warning(f"Compaction failed: {exc}")
+        elif name == "/attach":
+            if not args:
+                self._add_warning("Usage: /attach /path/to/file")
+            else:
+                paths = [Path(item).expanduser().resolve() for item in args]
+                blocks = self._read_attachments(paths)
+                if blocks:
+                    self.input_area.text = self.input_area.text + "\n" + "\n".join(blocks)
+                    self._add_info(f"Prepared {len(blocks)} attachment(s).")
+        elif name == "/voice":
+            self._toggle_voice_recording()
+        elif name == "/clear":
+            if self._busy:
+                self._add_warning("Cannot clear an active turn.")
+            else:
+                self.bridge.agent.reset()
+                self._entries.clear()
+                self._tool_entries.clear()
+                self._current_text = None
+                self._add_info("Conversation cleared. Notes for this task were reset by the SDK.")
+        else:
+            self._add_warning(f"Unknown command: {name}. Type /help.")
+
+    def _handle_settings(self, args: list[str]) -> None:
+        if not args:
+            self._settings_menu = True
+            self._add_info(
+                "Settings\n"
+                f"1) Memory        {'ON' if self.settings.memory_enabled else 'OFF'}\n"
+                f"2) Notes         {'ON' if self.settings.notes_enabled else 'OFF'}\n"
+                f"3) Mouse         {'ON' if self.settings.mouse_enabled else 'OFF'}\n"
+                f"4) Voice mode    {self.settings.voice_mode.upper()}\n"
+                f"5) Voice key     {self.settings.voice_key}\n"
+                f"6) Voice language {self.settings.voice_language}\n"
+                "Enter a number to toggle/select, or use /settings <name> <value>."
+            )
+            return
+        if len(args) == 1 and self._settings_menu and args[0] in {"1", "2", "3"}:
+            key = {"1": "memory_enabled", "2": "notes_enabled", "3": "mouse_enabled"}[args[0]]
+            current = bool(getattr(self.settings, key))
+            value = "off" if current else "on"
+            args = [key.removesuffix("_enabled"), value]
+        elif len(args) == 1 and self._settings_menu and args[0] in {"4", "5", "6"}:
+            key = {"4": "voice_mode", "5": "voice_key", "6": "voice_language"}[args[0]]
+            self._add_info(f"Enter /settings {key} <value>")
+            return
+        if len(args) != 2:
+            self._add_warning("Usage: /settings <memory|notes|mouse|voice_mode|voice_key|voice_language> <value>")
+            return
+        key = args[0].casefold()
+        aliases = {"memory": "memory_enabled", "notes": "notes_enabled", "mouse": "mouse_enabled"}
+        key = aliases.get(key, key)
+        try:
+            value = CodeSettings.update_value(self.settings, key, args[1])
+            if key == "memory_enabled":
+                self.bridge.update_feature("memory", self.settings.memory_enabled)
+            elif key == "notes_enabled":
+                self.bridge.update_feature("notes", self.settings.notes_enabled)
+            elif key == "mouse_enabled":
+                self.application.mouse_support = self.settings.mouse_enabled
+            elif key == "voice_key":
+                self._voice_binding_warning = "Voice key changes take effect after restarting arc code."
+            elif key == "voice_mode" and value == "press":
+                self._voice_binding_warning = (
+                    "Press-to-record requires terminal key-release events; this terminal frontend currently supports toggle mode only."
+                )
+            self.settings.save()
+            self._settings_menu = False
+            self._add_info(f"{key} = {value}")
+            if self._voice_binding_warning:
+                self._add_warning(self._voice_binding_warning)
+        except ValueError as exc:
+            self._add_warning(str(exc))
+
+    def _toggle_voice_recording(self) -> None:
+        if self.settings.voice_mode == "press":
+            self._add_warning(
+                "Press-to-record is not enabled for this terminal because key-release events are not reliably exposed. Use toggle mode."
+            )
+            return
+        if self._transcribing:
+            self._add_info("Voice transcription is already running.")
+            return
+        if self._recording is not None and self._recording.poll() is None:
+            path = self._recording_path
+            self._stop_recording_process()
+            if path is not None:
+                threading.Thread(
+                    target=self._transcribe_voice, args=(path,), daemon=True,
+                    name="arc-code-transcription",
+                ).start()
+            return
+        recorder = shutil.which("arecord")
+        if recorder:
+            command = [recorder, "-q", "-f", "S16_LE", "-r", "16000", "-c", "1", "-t", "wav"]
+        else:
+            ffmpeg = shutil.which("ffmpeg")
+            if not ffmpeg:
+                self._add_warning("Voice recording needs arecord or ffmpeg. Install alsa-utils or ffmpeg.")
+                return
+            command = [
+                ffmpeg, "-hide_banner", "-loglevel", "error", "-f", "pulse",
+                "-i", "default", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", "-y",
+            ]
+        directory = self.workspace / ".arc" / "recordings"
+        directory.mkdir(parents=True, exist_ok=True)
+        path = directory / f"voice-{uuid.uuid4().hex[:12]}.wav"
+        command.append(str(path))
+        try:
+            self._recording = subprocess.Popen(
+                command, cwd=self.workspace, stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+        except OSError as exc:
+            self._add_warning(f"Could not start microphone recording: {exc}")
+            return
+        self._recording_path = path
+        self._recording_started = time.monotonic()
+        self._add_info("● Recording… press the voice key again to stop.")
+
+    def _stop_recording_process(self) -> None:
+        process, self._recording = self._recording, None
+        if process is not None and process.poll() is None:
+            try:
+                process.send_signal(signal.SIGINT)
+                process.wait(timeout=4)
+            except Exception:
+                process.terminate()
+                try:
+                    process.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait()
+        self._transcribing = True
+        self._recording_started = 0.0
+        self.application.invalidate()
+
+    def _transcribe_voice(self, path: Path) -> None:
+        try:
+            language = None if self.settings.voice_language == "auto" else self.settings.voice_language
+            result = self.bridge.client.audio.transcribe(path, language=language)
+            text_value = str(getattr(result, "text", "") or "").strip()
+            if self._events is not None:
+                self._events.put_nowait(("voice_text", text_value))
+        except Exception as exc:
+            if self._events is not None:
+                self._events.put_nowait(("voice_error", f"Voice transcription failed: {type(exc).__name__}: {exc}"))
+        finally:
+            path.unlink(missing_ok=True)
+
+    def _render_footer(self):
+        return []
+
+    def _add_user(self, text: str) -> None:
+        self._entries.append(DisplayEntry("user", content=text))
+        self._trim_entries()
+
+    def _handle_sdk_agent_completion(self) -> None:
+        result = getattr(self.bridge.agent.last_result, "text", "") if self.bridge.agent.last_result else ""
+        if result and self._current_text is not None and not self._current_text.content.strip():
+            self._current_text.content = result
+
+    def _render(self):
+        return []
+
+    def _render_footer(self):
+        return []
+
+    def _render_placeholder(self):
+        return []
+
+    def _render_input(self):
+        return []
+
+    def _render_transcript(self):
+        return []
+
+    def _render_header(self):
+        return []
+
+    def _render_status(self):
+        return []
+
+    def _render_interaction(self):
+        return []
+
+
+def run_app(workspace: Path, url: str | None = None) -> None:
+    app = TerminalCodeApp(workspace, url)
+    asyncio.run(app.run())

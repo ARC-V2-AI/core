@@ -237,7 +237,7 @@ The V1 terminal frontend is built with **prompt_toolkit + Rich**. It delegates a
 **Input and interaction**
 - Enter sends a prompt; Ctrl+J inserts a new line.
 - Dragging/pasting file paths into the terminal attaches the referenced files. `/attach PATH` is also available.
-- Ctrl+R toggles microphone recording. The Runtime's local Moonshine provider transcribes the recording; the transcript is inserted for review and is not sent automatically.
+- Ctrl+R toggles microphone recording by default. `/settings voice_mode press` enables press-and-hold on terminals supporting Kitty Keyboard Protocol key-release events; unsupported terminals fall back to toggle mode. The Runtime's local Moonshine provider transcribes the recording; the transcript is inserted for review and is not sent automatically.
 - Tool calls and model reasoning are collapsible; click their headers when mouse support is enabled.
 - Questions, dependency approvals and permission requests pause the agent until the user responds.
 

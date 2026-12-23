@@ -780,11 +780,11 @@ class TerminalCodeApp:
         except (TypeError, ValueError):
             rendered = str(value)
         if len(rendered) > limit:
-            rendered = rendered[:limit] + "\\n… [truncated]"
+            rendered = rendered[:limit] + chr(10) + "… [truncated]"
         return rendered
 
     def _render_completions(self):
-        line = self.input_area.buffer.document.text_before_cursor.rsplit("\\n", 1)[-1]
+        line = self.input_area.buffer.document.text_before_cursor.rsplit(chr(10), 1)[-1]
         if not line.startswith("/"):
             return []
         options = list(

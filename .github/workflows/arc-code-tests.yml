@@ -36,7 +36,9 @@ jobs:
         with:
           enable-cache: true
       - name: Install project dependencies
-        run: uv sync --no-dev --extra legacy-tui
+        run: uv sync --no-dev
+      - name: Install legacy-only test dependency
+        run: uv pip install --python .venv/bin/python "textual>=1.0.0"
       - name: Validate ARC Code modules
         run: uv run --no-sync python -m compileall -q src/arc/code
       - name: Run ARC Code regression tests

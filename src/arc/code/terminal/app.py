@@ -102,10 +102,10 @@ class KittyVoiceInput(Vt100Input):
         self._pending_input = ""
         self._kitty_partial = ""
         # Keep a trailing, incomplete CSI-u sequence until its final byte arrives.
-        last_csi = data.rfind("\\x1b[")
+        last_csi = data.rfind("\x1b[")
         if last_csi >= 0:
             suffix = data[last_csi:]
-            if re.fullmatch(r"\\x1b\\[\\d+;\\d+:(?:[123])?", suffix):
+            if re.fullmatch(r"\x1b\[\d+;\d+:(?:[123])?", suffix):
                 self._kitty_partial = suffix
                 data = data[:last_csi]
         offset = 0

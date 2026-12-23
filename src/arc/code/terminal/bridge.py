@@ -46,6 +46,8 @@ edit_file, git_status, git_diff, browser_inspect, ask_user, request_capability.
 Request extra tools with request_capability as soon as the task needs them:
 - execute for running commands, tests, builds, servers or installing packages;
   then use run_command or the process tools. It is available in Build/Auto, never Plan.
+  Common network commands are detected automatically; set requires_network only
+  when a less obvious shell command also needs network access.
 - memory or notes when the corresponding feature is enabled.
 
 Use browser_inspect directly for visual inspection; it is always available.
@@ -489,12 +491,15 @@ class AgentBridge:
                 "properties": {
                     "command": {"type": "string"},
                     "timeout_seconds": {"type": "integer", "minimum": 1, "maximum": 180},
+                    "requires_network": {"type": "boolean", "default": False},
                 },
                 "required": ["command"],
                 "additionalProperties": False,
             },
         )
-        def run_command(command: str, timeout_seconds: int = 90) -> dict[str, Any]:
+        def run_command(
+            command: str, timeout_seconds: int = 90, requires_network: bool = False
+        ) -> dict[str, Any]:
             if self.settings.mode == "plan":
                 return {"ok": False, "denied": True, "message": "Plan mode is read-only."}
             if not self._shell_allowed and not self._request_permission(
@@ -503,6 +508,18 @@ class AgentBridge:
                 return {"ok": False, "denied": True, "message": "Shell permission was denied. Do not retry."}
             if not command.strip() or len(command) > 3_000:
                 return {"ok": False, "error": "invalid_command"}
+            if (
+                (requires_network or self._command_requires_network(command))
+                and not self._network_allowed
+                and not self._request_permission(
+                    "network",
+                    f"This shell command appears to require network access:\\n{command[:1_200]}",
+                )
+            ):
+                return {
+                    "ok": False, "denied": True,
+                    "message": "Network permission was denied. Do not retry.",
+                }
             try:
                 sandbox = self._get_sandbox()
                 result = sandbox.run(command, cwd="/workspace", timeout_s=max(1, min(int(timeout_seconds), 180)))
@@ -915,6 +932,22 @@ class AgentBridge:
             # Defensive fallback for non-interactive harnesses: fail closed.
             request.resolve("cancel" if kind == "question" else "deny")
         return request.result or ("cancel" if kind == "question" else "deny")
+
+    @staticmethod
+    def _command_requires_network(command: str) -> bool:
+        """Recognize common network-dependent shell operations before sandbox launch."""
+        patterns = (
+            r"\\b(?:curl|wget|aria2c)\\b",
+            r"\\bgit\\s+(?:clone|fetch|pull|push|submodule\\s+update)\\b",
+            r"\\b(?:pip|pip3)\\s+(?:install|download)\\b",
+            r"\\buv\\s+(?:pip\\s+install|sync|tool\\s+(?:install|upgrade))\\b",
+            r"\\b(?:npm|pnpm|yarn)\\s+(?:install|ci|add|update|upgrade|publish)\\b",
+            r"\\bcargo\\s+(?:install|add)\\b",
+            r"\\bgo\\s+get\\b",
+            r"\\b(?:docker|podman)\\s+pull\\b",
+            r"\\b(?:apt-get|apt|pacman|dnf|zypper)\\s+(?:update|install|-S)\\b",
+        )
+        return any(re.search(pattern, command, re.IGNORECASE) for pattern in patterns)
 
     def _request_permission(self, permission: str, reason: str) -> bool:
         if permission == "shell" and self._shell_allowed:

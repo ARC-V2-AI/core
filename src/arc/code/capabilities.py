@@ -95,6 +95,29 @@ _PATTERNS: dict[str, tuple[str, ...]] = {
 }
 
 
+def capability_embedding_texts() -> dict[str, str]:
+    """Return compact retrieval documents, one per capability family."""
+    return {
+        name: f"{name}. {item['purpose']} When: {item['when']} Tools: {item['tools']} Gates: {item['gates']}"
+        for name, item in CAPABILITY_CATALOG.items()
+    }
+
+
+def rank_capability_scores(
+    scores: dict[str, float], *, limit: int = 3, threshold: float = 0.28
+) -> list[str]:
+    """Return a bounded semantic candidate set; never activate capabilities here."""
+    ranked = sorted(
+        (
+            (str(name), float(score))
+            for name, score in scores.items()
+            if name in CAPABILITY_CATALOG and float(score) >= threshold
+        ),
+        key=lambda item: (-item[1], item[0]),
+    )
+    return [name for name, _score in ranked[:max(0, int(limit))]]
+
+
 def infer_initial_capabilities(
     prompt: str,
     *,
@@ -102,6 +125,7 @@ def infer_initial_capabilities(
     tool_strategy: str = "native",
     allow_shell: bool = True,
     share_network: bool = False,
+    semantic_candidates: list[str] | None = None,
 ) -> list[str]:
     """Infer likely capability families without requiring the model to recall them."""
     if tool_strategy != "native":
@@ -112,6 +136,12 @@ def infer_initial_capabilities(
 
     for capability, patterns in _PATTERNS.items():
         if any(re.search(pattern, text, re.IGNORECASE) for pattern in patterns):
+            selected.append(capability)
+
+    # Semantic retrieval only contributes a small candidate list. Deterministic
+    # gates below remain authoritative and the router never activates tools.
+    for capability in semantic_candidates or []:
+        if capability in CAPABILITY_CATALOG and capability not in selected:
             selected.append(capability)
 
     if execution_mode == "plan":
@@ -142,11 +172,14 @@ def format_capability_catalog(
     blocked = unavailable or {}
     lines = [
         "ARC CAPABILITY MAP",
-        "All capability families are known to you from the start. Only their full tool schemas are staged.",
-        "Do not guess tool names. For a listed family that is not preloaded, call request_capability with its exact key.",
+        "Capability discovery and activation are owned by ARC. The full registry is not exposed as native tools.",
+        "Only use tools currently listed as PRELOADED or ALWAYS AVAILABLE. A family marked UNAVAILABLE or BLOCKED must not be requested again this task.",
+        "ask_user is always available, including Auto mode. request_capability is a one-time activation request; never repeat a rejected request.",
     ]
     for name, item in CAPABILITY_CATALOG.items():
-        if name in loaded:
+        if name == "ask_user":
+            state = "ALWAYS AVAILABLE"
+        elif name in loaded:
             state = "PRELOADED"
         elif tool_strategy != "native":
             state = "UNAVAILABLE: switch Tool Strategy to Native tools to load this capability."
@@ -171,7 +204,8 @@ def format_capability_catalog(
         "Native tool capabilities can be loaded within the current turn."
     )
     lines.append(
-        "Choose capabilities proactively from the user's task. In particular, website/UI work normally needs execute and inspect; "
-        "current comparisons need research; repository changes need git. Do not wait for the user to remind you that a capability exists."
+        "Choose only the capabilities needed for the current task. Website/UI work normally needs execute and inspect; "
+        "current comparisons need research; repository changes need git. Do not request an unavailable family again. "
+        "If a capability is blocked, change the approach or clearly report the limitation."
     )
     return "\n".join(lines)

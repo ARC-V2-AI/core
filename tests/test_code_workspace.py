@@ -334,7 +334,7 @@ def test_core_exposes_native_and_programmatic_tool_modes_and_multimodal_attachme
     app_path = Path(__file__).parents[1] / "src" / "arc" / "code" / "app.py"
     source = app_path.read_text(encoding="utf-8")
     assert 'id="tool-strategy"' in source
-    assert '("Programmatic tools", "programmatic")' in source
+    assert '("Programmatic", "programmatic")' in source
     assert "self.main_agent.run_python(" in source
     assert 'id="attachment-path"' in source
     assert "self.client.files.read(" in source
@@ -404,6 +404,10 @@ def test_attachment_dialog_supports_path_drop_and_native_picker() -> None:
     assert "AttachmentListScreen" in source
     assert "self.push_screen(AttachmentScreen()" in source
     assert "def _resolve_attachment_path" in source
+    assert '@work(thread=True, exclusive=True, group="attachment-picker")' in source
+    assert "self.app.call_from_thread(self._finish_browse_file, selected, detail)" in source
+    assert "Processing · queued" in source
+    assert "PROCESSING · {processing} file(s) · extraction running" in source
 
 
 def test_voice_stop_uses_stt_endpoint_and_inserts_editable_prompt_text() -> None:
@@ -521,7 +525,7 @@ def test_arc_code_context_indicator_is_unambiguous_and_summarize_button_is_visib
     assert 'yield Button("Summarize", id="compact-now")' in source
     assert 'label = f"CTX {percentage}%"' in source
     assert 'label = f"CTX {percentage}% · {self._fmt_int(remaining)} free"' not in source
-    assert "#stream-panel { height: 2;" in source
+    assert "#stream-panel { height: 3;" in source
     assert 'self.query_one("#tool-calls-toggle", Collapsible).title = "Activity · Tool Calls"' in source
 
 
@@ -625,7 +629,8 @@ def test_context_details_panel_uses_runtime_metrics_only():
     assert 'id="context-details-panel"' in source
     assert 'id="context-details-value"' in source
     assert "def _update_context_details(" in source
-    assert "Per-component breakdown  not reported by this Runtime version" in source
+    assert '"Fit  "' in source
+    assert "Per-component breakdown  not reported by this Runtime version" not in source
 
 
 def test_context_indicator_uses_textual_compatible_static_constructor():
@@ -791,8 +796,161 @@ def test_file_paste_extraction_supports_local_uri_and_absolute_paths(tmp_path: P
 def test_arc_code_preloads_capabilities_before_context_preflight_and_hides_context_inspector():
     source = (Path(__file__).parents[1] / "src" / "arc" / "code" / "app.py").read_text(encoding="utf-8")
     worker = source.split("def _run_prompt_worker", 1)[1].split("def _attach_file_worker", 1)[0]
+    assert "begin_task(prompt)" in worker
     assert "self._preflight_capabilities(prompt, settings)" in worker
     assert "self._capability_map_prompt(settings, preloaded, unavailable)" in worker
-    assert "task_prompt = capability_map" in worker
+    assert "task_prompt = (" in worker
+    assert "capability_map" in worker
+    assert "selected_skills = select_skills(prompt, limit=2)" in worker
     assert 'self._inspect_context("MAIN", self.main_agent, task_prompt, settings)' in worker
-    assert "#context-details-toggle, #context-details-panel { display: none; }" in source
+    assert "#context-details-panel { display: none;" not in source
+    assert 'yield Button("Context", id="context-details-toggle")' in source
+    assert '"Fit  "' in source
+    assert "#context-details-toggle, #context-details-panel { display: none; }" not in source
+
+
+
+def test_attachment_list_remove_action_reaches_the_management_callback_and_footer_is_aligned():
+    source = (Path(__file__).parents[1] / "src" / "arc" / "code" / "app.py").read_text(encoding="utf-8")
+    modal = source.split("class AttachmentListScreen", 1)[1].split("class AttachmentScreen", 1)[0]
+    assert 'self.dismiss(f"remove:{event.button.id.removeprefix(' in modal
+    assert "#attachment-list-actions { height: 3; min-height: 3;" in modal
+    assert "#attachment-list-actions Button" in modal
+
+
+def test_attachment_picker_runs_outside_the_ui_thread_and_can_be_closed():
+    source = (Path(__file__).parents[1] / "src" / "arc" / "code" / "app.py").read_text(encoding="utf-8")
+    picker = source.split("class AttachmentScreen", 1)[1].split("class CodingAgentApp", 1)[0]
+    browse_handler = picker.split("def on_button_pressed", 1)[1].split("def _browse_file", 1)[0]
+    assert 'self._browse_file()' in browse_handler
+    browse_method = picker.split("def _browse_file(self)", 1)[1].split("@work", 1)[0]
+    assert "self._browse_file_worker()" in browse_method
+    assert "subprocess.run(" not in browse_method
+    assert "You can still cancel this dialog." in picker
+    assert "if not self.is_mounted:" in picker
+
+
+def test_attachment_processing_placeholder_is_visible_before_file_read_starts():
+    source = (Path(__file__).parents[1] / "src" / "arc" / "code" / "app.py").read_text(encoding="utf-8")
+    selected = source.split("def _on_attachment_selected", 1)[1].split("def _on_attachment_management_action", 1)[0]
+    assert '"state": "Processing · queued"' in selected
+    assert "self._refresh_attachment_preview()" in selected
+    worker = source.split("def _attach_file_worker", 1)[1].split("def _toggle_voice_recording", 1)[0]
+    assert '"state": "Processing · extracting text"' in worker
+    assert '"state": "Ready · waiting to send"' in worker
+    assert 'f"Failed · {type(exc).__name__}"' in worker
+
+
+def test_stream_status_does_not_read_nonexistent_static_renderable_property():
+    source = (Path(__file__).parents[1] / "src" / "arc" / "code" / "app.py").read_text(encoding="utf-8")
+    block = source.split("def _append_live", 1)[1].split("def _end_turn", 1)[0]
+    assert ".renderable" not in block
+    assert "current = self._stream_kind" in block
+    assert "self._stream_kind = str(kind)" in source
+
+
+def test_topbar_controls_have_readable_height_and_compact_responsive_layout():
+    source = (Path(__file__).parents[1] / "src" / "arc" / "code" / "app.py").read_text(encoding="utf-8")
+    assert "#topbar Select { height: 3; min-height: 3;" in source
+    assert "#topbar Button {" in source
+    assert 'HORIZONTAL_BREAKPOINTS = [(0, "-normal"), (100, "-wide"), (140, "-very-wide")]' in source
+    assert "Screen.-wide {" in source
+    assert "Screen.-normal {" in source
+    assert "@media (max-width:" not in source
+    assert "#allow-shell, #share-network { width: 7; min-width: 7; height: 3; min-height: 3;" in source
+
+
+
+def test_task_phase_mapping_and_capability_status_are_compact_and_deterministic():
+    from arc.code.task_progress import format_capability_status, format_task_phase, phase_for_tool
+
+    assert phase_for_tool("run_command", {"command": "pip install requests"}) == "setup"
+    assert phase_for_tool("run_command", {"command": "pytest -q"}) == "test"
+    assert phase_for_tool("browser_inspect", {}) == "verify"
+    assert format_task_phase("implement") == "IMPLEMENT"
+    status = format_capability_status(
+        base_tools=["read_file", "edit_file"],
+        active_tools=["read_file", "edit_file", "run_command", "browser_inspect"],
+        active_capabilities=["execute", "inspect"],
+        blocked={"research": "network disabled"},
+    )
+    assert "ALLOWED NOW" in status
+    assert "read_file" in status and "browser_inspect" in status
+    assert "loaded: execute, inspect" in status
+    assert "research (network disabled)" in status
+    assert len(status.splitlines()) == 2
+
+
+def test_ask_user_is_always_in_the_minimal_surface_and_auto_instructions():
+    source = (Path(__file__).parents[1] / "src" / "arc" / "code" / "app.py").read_text(encoding="utf-8")
+    main_start = source.index('MAIN_INSTRUCTIONS = """')
+    main_end = source.index('\n"""', main_start)
+    instructions = source[main_start:main_end]
+    worker = source.split("def _run_prompt_worker", 1)[1].split("def _attach_file_worker", 1)[0]
+    assert '"request_capability", "ask_user"' in source
+    assert "ask_user is always available, including Auto mode" in instructions
+    assert "never loop on unavailable capabilities or failed dependency installs" in instructions
+    assert "begin_task(prompt)" in worker
+
+
+def test_sandbox_package_controls_are_explicit_and_confirmation_protected():
+    source = (Path(__file__).parents[1] / "src" / "arc" / "code" / "app.py").read_text(encoding="utf-8")
+    assert 'id="sandbox-clear-cache"' in source
+    assert 'id="sandbox-reset-packages"' in source
+    assert "clear_package_cache()" in source
+    assert "clear_package_environment()" in source
+    assert 'self.push_screen(\n                ApprovalScreen(' in source
+    assert "Wait until the current task finishes before resetting Python packages." in source
+
+
+def test_core_marks_task_finished_only_after_a_nonempty_successful_result():
+    source = (Path(__file__).parents[1] / "src" / "arc" / "code" / "app.py").read_text(encoding="utf-8")
+    end = source.split("def _end_turn", 1)[1].split("def _set_agent_state", 1)[0]
+    assert 'active["status"] = "completed"' in end
+    assert 'active["phase"] = "finish"' in end
+    assert 'elif cancelled:' in end
+    assert 'active["status"] = "paused"' in end
+    assert 'active["status"] = "blocked"' in end
+
+
+
+def test_full_tool_access_panel_is_expandable_and_shows_all_loaded_tool_names():
+    source = (Path(__file__).parents[1] / "src" / "arc" / "code" / "app.py").read_text(encoding="utf-8")
+    assert 'title="Full tool access", id="tool-access-panel", collapsed=True' in source
+    assert 'id="tool-access-details"' in source
+    assert 'detail_lines = ["ALLOWED TOOLS"]' in source
+    assert '"LOADED CAPABILITIES · "' in source
+    assert '"BLOCKED"' in source
+
+
+
+def test_runtime_configuration_uses_shared_typed_constants():
+    source = (Path(__file__).parents[1] / "src" / "arc" / "code" / "app.py").read_text(encoding="utf-8")
+    assert "from arc_v2_util.constants import Constant" in source
+    assert 'ARC_RUNTIME_URL = Constant(default="http://127.0.0.1:7842")' in source
+    assert "ARC_RUNTIME_N_CTX = Constant(default=16_384, type=int)" in source
+    assert 'os.getenv("XDG_CURRENT_DESKTOP", "")' in source
+    assert 'os.getenv("ARC_RUNTIME_URL"' not in source
+    assert 'os.getenv("ARC_RUNTIME_N_CTX"' not in source
+
+
+def test_stale_early_task_phases_cannot_rewind_advanced_work() -> None:
+    from arc.code.task_progress import is_stale_task_phase
+
+    assert is_stale_task_phase("setup", "discover")
+    assert is_stale_task_phase("implement", "understand")
+    assert is_stale_task_phase("test", "discover")
+    assert is_stale_task_phase("verify", "understand")
+    assert is_stale_task_phase("finish", "discover")
+    assert not is_stale_task_phase("starting", "discover")
+    assert not is_stale_task_phase("discover", "understand")
+    # Test -> implement is a valid repair loop, not a stale callback.
+    assert not is_stale_task_phase("test", "implement")
+
+
+def test_all_task_phase_update_paths_use_stale_phase_guard() -> None:
+    source = (Path(__file__).parents[1] / "src" / "arc" / "code" / "app.py").read_text(encoding="utf-8")
+    assert "if is_stale_task_phase(self._current_task_phase, phase):" in source
+    assert "if is_stale_task_phase(self._current_task_phase, incoming_phase):" in source
+    assert "if not is_stale_task_phase(self._current_task_phase, incoming_phase):" in source
+

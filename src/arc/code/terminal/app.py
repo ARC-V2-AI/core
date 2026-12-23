@@ -83,6 +83,7 @@ class TerminalCodeApp:
         self._attachments: list[Path] = []
         self._session_tokens = {"prompt": 0, "completion": 0, "total": 0}
         self._settings_menu = False
+        self._settings_pending: str | None = None
         self._voice_key = self.settings.voice_key
         self._voice_binding_warning: str | None = None
 
@@ -281,10 +282,17 @@ class TerminalCodeApp:
                 elif kind == "voice_error":
                     self._transcribing = False
                     self._add_warning(str(payload))
+                elif kind == "info":
+                    self._add_info(str(payload))
+                elif kind == "warning":
+                    self._add_warning(str(payload))
                 changed = True
-            if changed:
+            pulse = (
+                self._recording is not None and self._recording.poll() is None
+            ) or self._transcribing
+            if changed or pulse:
                 self.application.invalidate()
-            await asyncio.sleep(0.035)
+            await asyncio.sleep(0.25 if pulse else 0.05)
 
     def _handle_bridge_event(self, event: dict[str, Any]) -> None:
         kind = event.get("type")
@@ -543,6 +551,11 @@ class TerminalCodeApp:
         if self._pending_interaction is not None:
             self._resolve_interaction(value)
             return
+        if self._settings_pending is not None:
+            key, self._settings_pending = self._settings_pending, None
+            self._handle_settings([key, value])
+            self.application.invalidate()
+            return
         if self._busy:
             self._add_warning("The agent is working. Wait for the current turn or press Ctrl+C to cancel.")
             return
@@ -554,6 +567,7 @@ class TerminalCodeApp:
             self._handle_command(value)
             self.application.invalidate()
             return
+        self._settings_menu = False
         self._submit_prompt(value)
 
     def _resolve_interaction(self, value: str) -> None:
@@ -564,7 +578,7 @@ class TerminalCodeApp:
         if normalized.casefold() in {"/cancel", "cancel", "q"}:
             selected = "cancel" if request.kind == "question" else "deny"
         elif request.kind == "question":
-            if request.options == ("reply", "cancel"):
+            if not request.options:
                 selected = normalized
             else:
                 selected = self._choose_option(normalized, request.options)
@@ -645,15 +659,23 @@ class TerminalCodeApp:
             kept.append(line)
         return paths, "\n".join(kept).strip()
 
+    def _report_message(self, kind: str, message: str) -> None:
+        if self._events is not None:
+            self._events.put_nowait((kind, message))
+        elif kind == "warning":
+            self._add_warning(message)
+        else:
+            self._add_info(message)
+
     def _read_attachments(self, paths: list[Path]) -> list[str]:
         blocks: list[str] = []
         total_chars = 0
         for path in paths[:5]:
             if path.stat().st_size > 20 * 1024 * 1024:
-                self._add_warning(f"Attachment skipped (over 20 MiB): {path.name}")
+                self._report_message("warning", f"Attachment skipped (over 20 MiB): {path.name}")
                 continue
             if is_sensitive_path(path):
-                self._add_warning(f"Attachment skipped (sensitive path): {path.name}")
+                self._report_message("warning", f"Attachment skipped (sensitive path): {path.name}")
                 continue
             try:
                 processed = self.bridge.client.files.read(path, profile="agent", compression_level=1)
@@ -668,7 +690,7 @@ class TerminalCodeApp:
                     f"{getattr(processed, 'mime_type', 'unknown')}]\n{extracted}\n[END ATTACHMENT]"
                 )
                 self._attachments.append(path)
-                self._add_info(f"Attached {path.name}")
+                self._report_message("info", f"Attached {path.name}")
             except Exception as exc:
                 self._add_warning(f"Could not read attachment {path.name}: {type(exc).__name__}: {exc}")
         return blocks
@@ -785,7 +807,8 @@ class TerminalCodeApp:
             args = [key.removesuffix("_enabled"), value]
         elif len(args) == 1 and self._settings_menu and args[0] in {"4", "5", "6"}:
             key = {"4": "voice_mode", "5": "voice_key", "6": "voice_language"}[args[0]]
-            self._add_info(f"Enter /settings {key} <value>")
+            self._settings_pending = key
+            self._add_info(f"Enter a value for {key}:")
             return
         if len(args) != 2:
             self._add_warning("Usage: /settings <memory|notes|mouse|voice_mode|voice_key|voice_language> <value>")
@@ -794,6 +817,10 @@ class TerminalCodeApp:
         aliases = {"memory": "memory_enabled", "notes": "notes_enabled", "mouse": "mouse_enabled"}
         key = aliases.get(key, key)
         try:
+            if key == "voice_mode" and args[1].casefold() == "press":
+                raise ValueError(
+                    "Press-to-record is not available in this terminal yet; use toggle mode."
+                )
             value = CodeSettings.update_value(self.settings, key, args[1])
             if key == "memory_enabled":
                 self.bridge.update_feature("memory", self.settings.memory_enabled)

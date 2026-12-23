@@ -479,7 +479,7 @@ def test_shell_and_network_prompts_are_triggered_by_the_tool_not_a_permission_to
     permission_requests.clear()
     denied_network = AgentBridge._browser_inspect(bridge, "https://example.com")
     assert denied_network["denied"] is True
-    assert permission_requests[1][0] == "network"
+    assert permission_requests[0][0] == "network"
 
 
 def test_terminal_header_is_compact_and_does_not_expose_implementation_stack():

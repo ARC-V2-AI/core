@@ -920,7 +920,7 @@ class CodingAgentApp(App[None]):
     Screen { layers: default overlay; background: #0b1020; color: #dce5f2; }
     Header, Footer { background: #101827; }
     #main-pane { height: 1fr; padding: 0 1 1 1; border: round #26364a; background: #0d1425; }
-    #topbar { height: 4; min-height: 4; align-vertical: middle; padding: 0 1; }
+    #topbar { height: 3; min-height: 3; align-vertical: middle; padding: 0 1; }
     #project-label { width: 1fr; min-width: 8; color: #dce5f2; text-style: bold; content-align: left middle; }
     #settings-button { width: 12; min-width: 12; height: 3; min-height: 3; margin-right: 1; }
     #execution-mode { width: 16; min-width: 14; height: 3; min-height: 3; }
@@ -930,7 +930,7 @@ class CodingAgentApp(App[None]):
     #stop { display: none; min-width: 12; }
     #side-pane { display: none; }
     #settings-overlay-host { display: none; position: absolute; offset: 0 0; width: 100%; height: 100%; layer: overlay; align: center middle; background: #0b1020 78%; }
-    #settings-drawer { width: 92; max-width: 94%; height: 92%; max-height: 94%; overflow-y: auto; border: thick #334155; padding: 1 2; background: #101827; }
+    #settings-drawer { width: 92; min-width: 0; max-width: 94%; height: 92%; min-height: 0; max-height: 94%; overflow-y: auto; border: thick #334155; padding: 1 2; background: #101827; }
     #settings-header { height: 3; min-height: 3; align-vertical: middle; margin-bottom: 1; }
     #settings-title { width: 1fr; text-style: bold; color: #e2e8f0; content-align: left middle; }
     #settings-close { min-width: 12; height: 3; }
@@ -939,7 +939,7 @@ class CodingAgentApp(App[None]):
         color: #7dd3fc; text-style: bold; margin-top: 2; height: 1;
     }
     #settings-drawer Static { height: auto; color: #9badc3; }
-    #settings-drawer Input, #settings-drawer Select { width: 1fr; margin-bottom: 1; }
+    #settings-drawer Input, #settings-drawer Select { width: 1fr; min-width: 0; margin-bottom: 1; }
     #settings-drawer Switch { width: 12; margin-bottom: 1; }
     #settings-drawer #settings-title { color: #e2e8f0; }
     #settings-drawer #runtime-details, #settings-drawer #memory-details { padding: 1 0; }
@@ -954,37 +954,37 @@ class CodingAgentApp(App[None]):
     #tool-calls-toggle { height: auto; min-height: 1; }
     #chat-scroll { height: 1fr; overflow-y: auto; }
     #conversation { height: 1fr; min-height: 8; border: none; padding: 0 1; scrollbar-gutter: stable; }
-    #tool-calls-panel { height: auto; min-height: 1; max-height: 10; border: none; padding: 0 1; margin: 0; background: transparent; }
+    #tool-calls-panel { height: auto; min-height: 1; max-height: 5; border: none; padding: 0 1; margin: 0; background: transparent; }
     #tool-call-heading { display: flex; height: 1; min-height: 1; margin: 0 1; }
     #tool-call-title { width: auto; color: #7dd3fc; text-style: bold; }
     #tool-call-count { width: 1fr; text-align: right; color: #64748b; }
-    #tool-call-feed { height: auto; max-height: 8; overflow-y: auto; }
-    #subagent-panel { display: none; height: auto; max-height: 18; min-height: 0; margin: 0 1 1 1; padding: 0 1; border-left: thick #7c6bb1; background: #101827; }
+    #tool-call-feed { height: auto; max-height: 3; overflow-y: auto; }
+    #subagent-panel { display: none; height: auto; max-height: 12; min-height: 0; margin: 0 1 1 1; padding: 0 1; border-left: thick #7c6bb1; background: #101827; }
     #subagent-heading { height: 1; min-height: 1; }
     #subagent-title { width: auto; color: #c4b5fd; text-style: bold; }
     #subagent-state { width: 1fr; color: #a78bfa; text-align: right; }
     #subagent-task { height: auto; max-height: 3; color: #cbd5e1; }
-    #subagent-preview { height: auto; max-height: 9; min-height: 2; overflow-y: auto; padding: 0 1; color: #cbd5e1; }
+    #subagent-preview { height: auto; max-height: 5; min-height: 1; overflow-y: auto; padding: 0 1; color: #cbd5e1; }
     #subagent-token { height: 1; color: #94a3b8; }
-    .tool-call-card { height: auto; max-height: 6; margin-bottom: 0; padding: 0 1; border: none; }
+    .tool-call-card { height: auto; max-height: 3; margin-bottom: 0; padding: 0 1; border: none; }
     .tool-call-title { height: 1; min-height: 1; color: #d3a85c; }
     .tool-call-detail { height: auto; max-height: 4; overflow-y: auto; padding: 0 1; color: #aebccd; }
-    #stream-panel { height: 4; min-height: 4; max-height: 4; border: none; padding: 0 1; background: transparent; }
+    #stream-panel { height: 2; min-height: 2; max-height: 2; border: none; padding: 0 1; background: transparent; }
     #current-event { height: 1; min-height: 1; padding: 0 3; color: #94a3b8; }
-    #task-hud { height: 6; min-height: 6; max-height: 6; padding: 0 1; background: #101827; border: round #26364a; }
+    #task-hud { height: 3; min-height: 3; max-height: 3; padding: 0 1; background: #101827; border: round #26364a; }
     #task-hud-main { height: 1; min-height: 1; }
-    #task-hud-tools { height: 2; min-height: 2; }
+    #task-hud-tools { height: 1; min-height: 1; }
     #task-hud-goal { width: 1fr; height: 1; color: #dce5f2; }
     #task-hud-stage { width: 16; min-width: 12; height: 1; color: #7dd3fc; text-style: bold; content-align: right middle; }
-    #task-capability-status { width: 1fr; height: 2; max-height: 2; color: #94a3b8; padding: 0 1; }
+    #task-capability-status { width: 1fr; height: 1; max-height: 1; color: #94a3b8; padding: 0 1; }
     #task-next-action { height: 1; color: #94a3b8; padding: 0 1; }
     #tool-access-panel { height: auto; max-height: 10; margin: 0 1; }
     #tool-access-details { height: auto; max-height: 8; color: #94a3b8; padding: 1 2; }
 
-    #stream-header { height: 3; min-height: 3; align-vertical: middle; }
+    #stream-header { height: 1; min-height: 1; align-vertical: middle; }
     #stream-marker { width: 2; color: #64748b; }
     #stream-status { width: 1fr; color: #9fb3cc; }
-    #context-indicator { width: auto; min-width: 24; margin-left: auto; padding: 0 1; color: #93c5fd; text-style: bold; content-align: right middle; }
+    #context-indicator { width: auto; min-width: 16; max-width: 30; margin-left: auto; padding: 0 1; color: #93c5fd; text-style: bold; content-align: right middle; }
     #context-indicator.context-warning { color: #fbbf24; }
     #context-indicator.context-critical { color: #f87171; }
     #context-details-toggle { width: 12; min-width: 12; height: 3; min-height: 3; margin-left: 1; }
@@ -1010,33 +1010,31 @@ class CodingAgentApp(App[None]):
     #shell-label, #network-label { margin-left: 0; }
     #allow-shell, #share-network { width: 7; min-width: 7; height: 3; min-height: 3; }
     #context-details-value { height: auto; max-height: 5; color: #94a3b8; padding: 0 1; }
-    Screen.-wide {
-        #project-label { width: 1fr; min-width: 5; }
-        #execution-mode { width: 14; min-width: 12; }
-        #reasoning-effort { width: 17; min-width: 15; }
-        #reasoning-label { width: 8; min-width: 7; }
-        #show-reasoning { width: 6; min-width: 5; }
-    }
-    Screen.-normal {
-        #project-label { display: none; }
-        #settings-button { width: 10; min-width: 10; }
-        #execution-mode { width: 13; min-width: 11; }
-        #reasoning-effort { width: 15; min-width: 13; }
-        #reasoning-label { display: none; }
-        #show-reasoning { width: 5; min-width: 5; }
-    }
+    /* Flat selectors are valid TCSS and scope responsive styles to the active Screen class. */
+    Screen.-wide #project-label { width: 1fr; min-width: 5; }
+    Screen.-wide #execution-mode { width: 14; min-width: 12; }
+    Screen.-wide #reasoning-effort { width: 17; min-width: 15; }
+    Screen.-wide #reasoning-label { width: 8; min-width: 7; }
+    Screen.-wide #show-reasoning { width: 6; min-width: 5; }
+
+    Screen.-normal #project-label { display: none; }
+    Screen.-normal #settings-button { width: 10; min-width: 10; }
+    Screen.-normal #execution-mode { width: 13; min-width: 11; }
+    Screen.-normal #reasoning-effort { width: 15; min-width: 13; }
+    Screen.-normal #reasoning-label { display: none; }
+    Screen.-normal #show-reasoning { width: 5; min-width: 5; }
 
     #stream-kind, #live-output, #reasoning-panel, #activity-panel, #side-pane { display: none; }
-    #composer { height: auto; min-height: 9; max-height: 14; margin-top: 1; }
+    #composer { height: auto; min-height: 6; max-height: 11; margin-top: 1; }
     #attachment-row { height: 1; min-height: 1; }
     #attachment-preview { height: auto; min-height: 1; max-height: 6; padding: 0 1; color: #9fb3cc; }
     #attach-file { width: 10; }
     #attachment-details { width: 11; }
     #record-voice { width: 14; margin-left: 1; }
-    #prompt { height: 5; min-height: 3; border: round #475569; }
-    #buttons { height: 3; margin-top: 1; align-vertical: middle; }
-    #buttons Button { height: 3; min-width: 12; margin-right: 1; }
-    #send { min-width: 18; }
+    #prompt { height: 4; min-height: 3; border: round #475569; }
+    #buttons { height: 2; min-height: 2; margin-top: 0; align-vertical: middle; }
+    #buttons Button { height: 2; min-height: 2; min-width: 10; margin-right: 1; }
+    #send { min-width: 14; }
     #refresh, #quit { display: none; }
     .section-title, .setting-label, .setting-help, .setting-subtitle { display: none; }
     Button:focus { text-style: bold; border: round #7dd3fc; }

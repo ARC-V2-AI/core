@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import queue
 import re
 import shlex
 import shutil
@@ -62,7 +63,7 @@ class TerminalCodeApp:
     def __init__(self, workspace: Path, url: str | None = None) -> None:
         self.workspace = workspace.expanduser().resolve()
         self.settings = CodeSettings.load()
-        self._events: asyncio.Queue[tuple[str, Any]] | None = None
+        self._events: queue.Queue[tuple[str, Any]] | None = None
         self._worker: threading.Thread | None = None
         self._busy = False
         self._cancel_requested = False
@@ -248,10 +249,20 @@ class TerminalCodeApp:
                     self._add_info(f"Waiting for you · {payload.title}")
                 elif kind == "worker_done":
                     self._busy = False
+                    if isinstance(payload, dict):
+                        result_text = str(payload.get("result") or "")
+                        if result_text and self._current_text is not None and not self._current_text.content.strip():
+                            self._current_text.content = result_text
+                        error = payload.get("error")
+                    else:
+                        error = payload
+                    if self._current_text is not None and not self._current_text.content.strip():
+                        if self._current_text in self._entries:
+                            self._entries.remove(self._current_text)
                     self._current_text = None
                     self._current_reasoning = None
-                    if payload:
-                        self._add_warning(str(payload))
+                    if error:
+                        self._add_warning(str(error))
                     else:
                         self._add_info("Turn complete.")
                 elif kind == "voice_text":
@@ -311,6 +322,10 @@ class TerminalCodeApp:
             call_id = str(data.get("call_id") or uuid.uuid4().hex)
             entry = self._tool_entries.get(call_id)
             if entry is None:
+                if self._current_text is not None and not self._current_text.content.strip():
+                    if self._current_text in self._entries:
+                        self._entries.remove(self._current_text)
+                self._current_text = None
                 entry = DisplayEntry(
                     "tool",
                     identifier=call_id,
@@ -524,6 +539,10 @@ class TerminalCodeApp:
         if self._busy:
             self._add_warning("The agent is working. Wait for the current turn or press Ctrl+C to cancel.")
             return
+        if self._settings_menu and value in {"1", "2", "3", "4", "5", "6"}:
+            self._handle_settings([value])
+            self.application.invalidate()
+            return
         if value.startswith("/"):
             self._handle_command(value)
             self.application.invalidate()
@@ -593,10 +612,11 @@ class TerminalCodeApp:
                     self._events.put_nowait(("sdk", event))
         except Exception as exc:
             if self._events is not None:
-                self._events.put_nowait(("worker_done", f"{type(exc).__name__}: {exc}"))
+                self._events.put_nowait(("worker_done", {"error": f"{type(exc).__name__}: {exc}"}))
             return
+        result = getattr(self.bridge.agent.last_result, "text", "") if self.bridge.agent.last_result else ""
         if self._events is not None:
-            self._events.put_nowait(("worker_done", None))
+            self._events.put_nowait(("worker_done", {"result": result}))
 
     def _extract_dropped_paths(self, prompt: str) -> tuple[list[Path], str]:
         paths: list[Path] = []
@@ -791,7 +811,7 @@ class TerminalCodeApp:
     def _toggle_voice_recording(self) -> None:
         if self.settings.voice_mode == "press":
             self._add_warning(
-                "Press-to-record is not enabled for this terminal because key-release events are not reliably exposed. Use toggle mode."
+                "Press-to-record needs terminal key-release events. This build supports toggle mode; set /settings voice_mode toggle."
             )
             return
         if self._transcribing:
@@ -878,27 +898,6 @@ class TerminalCodeApp:
             self._current_text.content = result
 
     def _render(self):
-        return []
-
-    def _render_footer(self):
-        return []
-
-    def _render_placeholder(self):
-        return []
-
-    def _render_input(self):
-        return []
-
-    def _render_transcript(self):
-        return []
-
-    def _render_header(self):
-        return []
-
-    def _render_status(self):
-        return []
-
-    def _render_interaction(self):
         return []
 
 

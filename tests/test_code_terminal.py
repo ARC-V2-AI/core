@@ -161,3 +161,64 @@ def test_browser_preflight_installs_host_playwright_only_after_interaction():
     assert '"playwright>=1.45"' in source
     assert '"playwright", "install", "chromium"' in source
     assert "def _browser_inspect" in source
+
+
+def test_agent_bridge_interaction_callback_pauses_and_returns_user_decision():
+    bridge = object.__new__(AgentBridge)
+    received: list[Interaction] = []
+
+    def request_interaction(request: Interaction) -> None:
+        received.append(request)
+        request.resolve("allow")
+
+    bridge.request_interaction = request_interaction
+
+    result = AgentBridge._interact(
+        bridge,
+        "permission",
+        "Allow shell?",
+        "Run tests in the workspace.",
+        ("allow", "deny"),
+    )
+
+    assert result == "allow"
+    assert len(received) == 1
+    assert received[0].result == "allow"
+
+
+def test_network_sandbox_is_separate_and_does_not_close_existing_local_processes(tmp_path: Path):
+    created = []
+
+    class FakeSandbox:
+        def __init__(self, network: bool) -> None:
+            self.network = network
+            self.closed = False
+
+        def close(self) -> None:
+            self.closed = True
+
+    class FakeClient:
+        def sandbox(self, workspace, *, share_network: bool = False):
+            sandbox = FakeSandbox(share_network)
+            created.append(sandbox)
+            return sandbox
+
+    bridge = object.__new__(AgentBridge)
+    bridge.workspace = tmp_path
+    bridge.client = FakeClient()
+    bridge._network_allowed = False
+    bridge._sandboxes = {}
+
+    isolated = AgentBridge._get_sandbox(bridge)
+    bridge._network_allowed = True
+    networked = AgentBridge._get_sandbox(bridge)
+
+    assert isolated is not networked
+    assert isolated.network is False
+    assert networked.network is True
+    assert isolated.closed is False
+    assert created == [isolated, networked]
+
+    AgentBridge._recreate_sandbox(bridge)
+    assert isolated.closed is True
+    assert networked.closed is True

@@ -122,7 +122,7 @@ def test_prompt_toolkit_frontend_uses_sdk_bridge_and_no_textual_imports():
     assert "enable_notes=self.settings.notes_enabled" in bridge_source
     assert "self.client.sandbox(" in bridge_source
     assert "self.client.files.read(" in bridge_source
-    assert "self.client.audio.transcribe(" in app_source
+    assert "self.bridge.client.audio.transcribe(" in app_source
     assert "self.agent.stream(prompt, trace=True" in bridge_source
 
 
@@ -143,7 +143,7 @@ def test_shell_and_network_permissions_are_explicit_and_session_scoped():
     assert 'if permission == "shell" and self._shell_allowed' in source
     assert 'if permission == "network" and self._network_allowed' in source
     assert "Auto Review rejected this dependency" in source
-    assert "Auto Review can assess the package choice" in source
+    assert "Auto Review assesses the package choice" in source
 
 
 def test_long_running_process_tools_use_the_sdk_bubblewrap_sandbox():
@@ -151,7 +151,7 @@ def test_long_running_process_tools_use_the_sdk_bubblewrap_sandbox():
     assert "self._get_sandbox().start_process(command, cwd=guest_cwd)" in source
     assert "sandbox.process_status(process_id)" in source
     assert "sandbox.process_output(process_id)" in source
-    assert "sandbox.stop_process(process_id)" in source
+    assert "self._get_sandbox().stop_process(process_id)" in source
 
 
 def test_browser_preflight_installs_host_playwright_only_after_interaction():

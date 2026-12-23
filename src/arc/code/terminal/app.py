@@ -238,7 +238,7 @@ class TerminalCodeApp:
             for _ in range(250):
                 try:
                     kind, payload = self._events.get_nowait()
-                except asyncio.QueueEmpty:
+                except queue.Empty:
                     break
                 if kind == "sdk":
                     self._handle_sdk_event(payload)
@@ -293,6 +293,10 @@ class TerminalCodeApp:
             review = event.get("review") or {}
             self._add_info("Auto Review · " + ("APPROVED" if review.get("approved") else "REJECTED"))
             self._add_info(str(review.get("reason", "")))
+        elif kind == "permission":
+            permission = str(event.get("permission") or "")
+            if permission in self._permissions:
+                self._permissions[permission] = bool(event.get("enabled"))
 
     def _handle_sdk_event(self, event: Any) -> None:
         if isinstance(event, StreamEvent):

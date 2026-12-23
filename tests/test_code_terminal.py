@@ -300,6 +300,7 @@ def test_usage_telemetry_preserves_actual_sdk_context_window():
     assert app._context_window == 262_144
     assert app._context_remaining == 250_144
 
+
 def test_terminal_app_focuses_input_area_window_in_layout(tmp_path: Path, monkeypatch):
     monkeypatch.setattr(CodeSettings, "load", lambda: CodeSettings())
     monkeypatch.setattr(

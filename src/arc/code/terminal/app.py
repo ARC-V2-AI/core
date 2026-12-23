@@ -142,6 +142,46 @@ class KittyVoiceInput(Vt100Input):
         return result
 
 
+class TranscriptPane(ScrollablePane):
+    """Scrollable transcript that follows new output until the user scrolls up."""
+
+    def __init__(self, content) -> None:
+        super().__init__(
+            content,
+            show_scrollbar=False,
+            keep_cursor_visible=False,
+            keep_focused_window_visible=False,
+        )
+        self.follow_latest = True
+        self.max_scroll = 0
+
+    def write_to_screen(self, screen, mouse_handlers, write_position, parent_style, erase_bg, z_index):
+        virtual_height = self.content.preferred_height(
+            write_position.width, self.max_available_height
+        ).preferred
+        self.max_scroll = max(0, virtual_height - write_position.height)
+        if self.follow_latest:
+            self.vertical_scroll = self.max_scroll
+        else:
+            self.vertical_scroll = min(self.vertical_scroll, self.max_scroll)
+        return super().write_to_screen(
+            screen, mouse_handlers, write_position, parent_style, erase_bg, z_index
+        )
+
+    def scroll_page_up(self) -> None:
+        self.follow_latest = False
+        self.vertical_scroll = max(0, self.vertical_scroll - 10)
+
+    def scroll_page_down(self) -> None:
+        self.vertical_scroll = min(self.max_scroll, self.vertical_scroll + 10)
+        if self.vertical_scroll >= self.max_scroll:
+            self.follow_latest = True
+
+    def scroll_to_latest(self) -> None:
+        self.follow_latest = True
+        self.vertical_scroll = self.max_scroll
+
+
 @dataclass(slots=True)
 class DisplayEntry:
     kind: str

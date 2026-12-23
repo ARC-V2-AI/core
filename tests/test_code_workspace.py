@@ -531,7 +531,7 @@ def test_arc_code_context_indicator_is_unambiguous_and_summarize_button_is_visib
     assert 'yield Button("Summarize", id="compact-now")' in source
     assert 'label = f"CTX {self._fmt_int(prompt)} / {self._fmt_int(window)} · {percentage}%"' in source
     assert 'label = f"CTX {percentage}% · {self._fmt_int(remaining)} free"' not in source
-    assert "#stream-panel { height: 4;" in source
+    assert "#stream-panel { height: 2; min-height: 2; max-height: 2;" in source
     assert 'yield Static("CTX —", id="context-indicator")' in source
     composer_footer = source.split('with Horizontal(id="buttons"):', 1)[1].split('with Vertical(id="side-pane"):', 1)[0]
     assert 'id="context-indicator"' in composer_footer
@@ -866,8 +866,8 @@ def test_topbar_controls_have_readable_height_and_compact_responsive_layout():
     assert "#topbar Select { height: 3; min-height: 3;" in source
     assert "#topbar Button {" in source
     assert 'HORIZONTAL_BREAKPOINTS = [(0, "-normal"), (100, "-wide"), (140, "-very-wide")]' in source
-    assert "Screen.-wide {" in source
-    assert "Screen.-normal {" in source
+    assert "Screen.-wide #project-label" in source
+    assert "Screen.-normal #settings-button" in source
     assert "@media (max-width:" not in source
     assert "#allow-shell, #share-network { width: 7; min-width: 7; height: 3; min-height: 3;" in source
 
@@ -988,3 +988,70 @@ def test_execution_modes_have_explicit_user_facing_behavior_descriptions() -> No
     assert "Autonomous · completes the task independently" in source
     assert "Plan · research, compare and prepare a proposal" in source
 
+
+
+def test_subagent_panel_is_visible_inline_during_and_after_delegation() -> None:
+    app_path = Path(__file__).parents[1] / "src" / "arc" / "code" / "app.py"
+    source = app_path.read_text(encoding="utf-8")
+    chat = source.split('with Vertical(id="chat-scroll"):', 1)[1].split('with Vertical(id="stream-panel"):', 1)[0]
+    side = source.split('with Vertical(id="side-pane"):', 1)[1].split('with Vertical(id="settings-overlay-host"):', 1)[0]
+    assert 'with Vertical(id="subagent-panel"):' in chat
+    assert 'with Vertical(id="subagent-panel"):' not in side
+    assert 'panel.display = True' in source.split("def _set_subagent_state", 1)[1].split("def _set_subagent_task", 1)[0]
+    assert "#subagent-panel { display: none;" in source
+    assert 'id="subagent-preview"' in chat
+    assert 'id="subagent-context-panel"' in chat
+
+
+
+def test_terminal_ui_layout_keeps_chat_flexible_and_chrome_compact() -> None:
+    source = (Path(__file__).parents[1] / "src" / "arc" / "code" / "app.py").read_text(encoding="utf-8")
+    app_start = source.index("class CodingAgentApp")
+    css = source[source.index('CSS = """', app_start):].split('"""', 2)[1]
+    # The transcript must remain the flexible, scrollable center of the UI.
+    assert "#chat-scroll { height: 1fr; overflow-y: auto; }" in css
+    assert "#conversation { height: 1fr; min-height: 8;" in css
+    # Fixed chrome is deliberately compact, leaving room even in small terminal heights.
+    assert "#topbar { height: 3; min-height: 3;" in css
+    assert "#stream-panel { height: 2; min-height: 2; max-height: 2;" in css
+    assert "#task-hud { height: 3; min-height: 3; max-height: 3;" in css
+    assert "#composer { height: auto; min-height: 6; max-height: 11;" in css
+    assert "#prompt { height: 4; min-height: 3;" in css
+    assert "#tool-calls-panel { height: auto; min-height: 1; max-height: 5;" in css
+    assert "#context-indicator { width: auto; min-width: 16; max-width: 30;" in css
+
+
+def test_terminal_ui_has_unique_widget_ids_and_settings_can_shrink() -> None:
+    import re
+    source = (Path(__file__).parents[1] / "src" / "arc" / "code" / "app.py").read_text(encoding="utf-8")
+    ids = re.findall(r'id="([^"]+)"', source[source.index("class CodingAgentApp"):])
+    assert len(ids) == len(set(ids)), "duplicate Textual widget IDs make query_one/event routing ambiguous"
+    app_start = source.index("class CodingAgentApp")
+    css = source[source.index('CSS = """', app_start):].split('"""', 2)[1]
+    assert "#settings-drawer { width: 92; min-width: 0; max-width: 94%;" in css
+    assert "#settings-drawer Input, #settings-drawer Select { width: 1fr; min-width: 0;" in css
+    assert "#subagent-panel { display: none; height: auto; max-height: 12; min-height: 0;" in css
+    assert "#subagent-preview { height: auto; max-height: 5; min-height: 1;" in css
+
+
+
+
+def test_responsive_stylesheet_uses_flat_textual_selectors_not_nested_web_css():
+    source = (Path(__file__).parents[1] / "src" / "arc" / "code" / "app.py").read_text(encoding="utf-8")
+    app_start = source.index("class CodingAgentApp")
+    css = source[source.index('CSS = """', app_start):].split('"""', 2)[1]
+    assert "Screen.-wide #project-label" in css
+    assert "Screen.-normal #settings-button" in css
+    assert "Screen.-wide {\n        #" not in css
+    assert "Screen.-normal {\n        #" not in css
+
+
+def test_arc_code_uses_gallery_widgets_for_interactive_terminal_workflows():
+    source = (Path(__file__).parents[1] / "src" / "arc" / "code" / "app.py").read_text(encoding="utf-8")
+    imports = source.split("from textual.widgets import (", 1)[1].split(")", 1)[0]
+    for widget in ("Button", "Checkbox", "Collapsible", "DataTable", "Footer", "Header",
+                   "Input", "RichLog", "Select", "Static", "Switch", "TextArea"):
+        assert widget in imports
+    assert 'yield RichLog(id="conversation"' in source
+    assert 'yield TextArea("", id="prompt"' in source
+    assert 'with Collapsible(title="Full tool access"' in source

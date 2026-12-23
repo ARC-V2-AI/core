@@ -586,7 +586,10 @@ class TerminalCodeApp:
         self._session_tokens["completion"] = completion
         self._session_tokens["total"] = total
         self._context_prompt = prompt
-        self._context_window = self.settings.context_limit
+        # Preserve the context window reported by the SDK's context-inspection
+        # event; usage-only telemetry must not replace it with a UI preference.
+        if not self._context_window:
+            self._context_window = self.settings.context_limit
         self._context_remaining = max(0, self._context_window - prompt)
 
     @staticmethod

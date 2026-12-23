@@ -414,6 +414,17 @@ class TerminalCodeApp:
         def _submit(event) -> None:
             self._handle_input(self.input_area.text)
 
+        @bindings.add("tab")
+        def _complete_or_indent(event) -> None:
+            buffer = event.current_buffer
+            state = buffer.complete_state
+            if state is not None and state.current_completion is not None:
+                buffer.apply_completion(state.current_completion)
+            elif self.input_area.text.startswith("/"):
+                buffer.start_completion(select_first=True)
+            else:
+                buffer.insert_text("    ")
+
         @bindings.add("c-j")
         def _newline(event) -> None:
             self.input_area.buffer.insert_text("\n")

@@ -61,6 +61,7 @@ class KittyVoiceInput(Vt100Input):
         )
         self._on_voice_release = on_release
         self._pending_input = ""
+        self._kitty_partial = ""
         super().__init__(stdin)
 
     def set_pending_input(self, value: str) -> None:
@@ -97,8 +98,16 @@ class KittyVoiceInput(Vt100Input):
             self.vt100_parser.feed(f"\x1b[{sequence};{modifiers}{final}")
 
     def read_keys(self):
-        data = self._pending_input + self.stdin_reader.read()
+        data = self._pending_input + self._kitty_partial + self.stdin_reader.read()
         self._pending_input = ""
+        self._kitty_partial = ""
+        # Keep a trailing, incomplete CSI-u sequence until its final byte arrives.
+        last_csi = data.rfind("\\x1b[")
+        if last_csi >= 0:
+            suffix = data[last_csi:]
+            if re.fullmatch(r"\\x1b\\[\\d+;\\d+:(?:[123])?", suffix):
+                self._kitty_partial = suffix
+                data = data[:last_csi]
         offset = 0
         for match in self._kitty_event_pattern.finditer(data):
             self.vt100_parser.feed(data[offset:match.start()])

@@ -470,6 +470,13 @@ def test_shell_and_network_prompts_are_triggered_by_the_tool_not_a_permission_to
     assert denied_shell["denied"] is True
     assert permission_requests[0][0] == "shell"
 
+    bridge._shell_allowed = True
+    permission_requests.clear()
+    denied_network_command = run_command("python -m pip install sample-package")
+    assert denied_network_command["denied"] is True
+    assert permission_requests[0][0] == "network"
+
+    permission_requests.clear()
     denied_network = AgentBridge._browser_inspect(bridge, "https://example.com")
     assert denied_network["denied"] is True
     assert permission_requests[1][0] == "network"
@@ -527,4 +534,20 @@ def test_initial_model_tool_surface_is_limited_to_ten_core_tools():
     bridge._activated_capabilities.add("execute")
     AgentBridge._apply_feature_settings(bridge)
     assert "run_command" not in available
+
+
+def test_network_command_detection_covers_common_package_and_http_commands():
+    needs_network = (
+        "curl https://example.com",
+        "git clone https://github.com/example/project.git",
+        "python -m pip install requests",
+        "uv sync",
+        "npm install",
+        "cargo add serde",
+    )
+    for command in needs_network:
+        assert AgentBridge._command_requires_network(command), command
+
+    assert not AgentBridge._command_requires_network("pytest -q")
+    assert not AgentBridge._command_requires_network("python -m compileall src")
 

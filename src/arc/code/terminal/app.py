@@ -57,7 +57,7 @@ class KittyVoiceInput(Vt100Input):
         self._kitty_voice_modifiers = 5  # Kitty modifier value: Ctrl (4) + 1.
         self._kitty_event_pattern = re.compile(
             r"\x1b\[(?:(?P<code>\d+);(?P<mods>\d+):(?P<event>[123])u|"
-            r"(?P<sequence>\d+);(?P<seqmods>\d+):(?P<seqevent>[123])(?P<final>[ABCDHF~]))"
+            r"(?P<sequence>\d+);(?P<seqmods>\d+):(?P<seqevent>[123])(?P<final>[ABCDHFZ~]))"
         )
         self._on_voice_release = on_release
         self._pending_input = ""
@@ -76,6 +76,7 @@ class KittyVoiceInput(Vt100Input):
                 ("1", "D"): "\x1b[D",
                 ("1", "H"): "\x1b[H",
                 ("1", "F"): "\x1b[F",
+                ("1", "Z"): "\x1b[Z",
                 ("2", "~"): "\x1b[2~",
                 ("3", "~"): "\x1b[3~",
                 ("5", "~"): "\x1b[5~",
@@ -113,7 +114,11 @@ class KittyVoiceInput(Vt100Input):
             self.vt100_parser.feed(data[offset:match.start()])
             if match.group("final"):
                 event_type = match.group("seqevent")
-                if event_type == "1":
+                if event_type in {"1", "2"} and not (
+                    event_type == "2"
+                    and match.group("sequence") == "1"
+                    and int(match.group("seqmods")) == self._kitty_voice_modifiers
+                ):
                     self._feed_kitty_functional_key(
                         match.group("sequence"),
                         int(match.group("seqmods")),
@@ -123,7 +128,11 @@ class KittyVoiceInput(Vt100Input):
                 key_code = int(match.group("code"))
                 modifiers = int(match.group("mods"))
                 event_type = match.group("event")
-                if event_type == "1":
+                if event_type in {"1", "2"} and not (
+                    event_type == "2"
+                    and key_code == self._kitty_voice_code
+                    and modifiers == self._kitty_voice_modifiers
+                ):
                     modifier_bits = modifiers - 1
                     if modifier_bits & 4 and 0x20 <= key_code <= 0x7E:
                         # Keep prompt_toolkit's existing Ctrl+letter key bindings.

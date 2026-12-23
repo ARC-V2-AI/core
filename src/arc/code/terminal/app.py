@@ -771,6 +771,31 @@ class TerminalCodeApp:
         paths: list[Path] = []
         kept: list[str] = []
         for line in prompt.splitlines():
+            # File managers commonly paste one quoted path per line or several
+            # quoted paths separated by spaces. Parse a line as dropped files
+            # only when every token resolves to an existing file.
+            try:
+                tokens = shlex.split(line.strip())
+            except ValueError:
+                tokens = []
+            token_paths: list[Path] = []
+            for token in tokens:
+                parsed = urlparse(token)
+                candidate_text = unquote(parsed.path) if parsed.scheme == "file" else token
+                candidate = Path(candidate_text).expanduser()
+                try:
+                    if not candidate.is_file():
+                        token_paths = []
+                        break
+                    token_paths.append(candidate.resolve())
+                except OSError:
+                    token_paths = []
+                    break
+            if token_paths and len(token_paths) == len(tokens):
+                for candidate in token_paths:
+                    if candidate not in paths:
+                        paths.append(candidate)
+                continue
             candidate_text = line.strip().strip('"').strip("'")
             parsed = urlparse(candidate_text)
             if parsed.scheme == "file":
@@ -820,7 +845,10 @@ class TerminalCodeApp:
                 self._attachments.append(path)
                 self._report_message("info", f"Attached {path.name}")
             except Exception as exc:
-                self._add_warning(f"Could not read attachment {path.name}: {type(exc).__name__}: {exc}")
+                self._report_message(
+                    "warning",
+                    f"Could not read attachment {path.name}: {type(exc).__name__}: {exc}",
+                )
         return blocks
 
     def _handle_command(self, command: str) -> None:
@@ -907,6 +935,7 @@ class TerminalCodeApp:
                 self._add_warning("Cannot clear an active turn.")
             else:
                 self.bridge.agent.reset()
+                self.transcript_pane.scroll_to_latest()
                 self._entries.clear()
                 self._tool_entries.clear()
                 self._current_text = None

@@ -246,7 +246,7 @@ def test_kitty_voice_input_converts_ctrl_keydown_and_keyup():
     keys = voice_input.read_keys()
 
     assert len(keys) == 1
-    assert keys[0].data == "\\x12"
+    assert keys[0].data == "\x12"
     assert releases == [True]
 
 

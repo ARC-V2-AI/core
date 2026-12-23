@@ -531,7 +531,7 @@ def test_arc_code_context_indicator_is_unambiguous_and_summarize_button_is_visib
     assert 'yield Button("Summarize", id="compact-now")' in source
     assert 'label = f"CTX {self._fmt_int(prompt)} / {self._fmt_int(window)} · {percentage}%"' in source
     assert 'label = f"CTX {percentage}% · {self._fmt_int(remaining)} free"' not in source
-    assert "#stream-panel { height: 4;" in source
+    assert "#stream-panel { height: 2; min-height: 2; max-height: 2;" in source
     assert 'yield Static("CTX —", id="context-indicator")' in source
     composer_footer = source.split('with Horizontal(id="buttons"):', 1)[1].split('with Vertical(id="side-pane"):', 1)[0]
     assert 'id="context-indicator"' in composer_footer

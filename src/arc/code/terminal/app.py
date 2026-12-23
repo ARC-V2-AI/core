@@ -46,7 +46,7 @@ from .settings import CodeSettings
 
 
 class KittyVoiceInput(Vt100Input):
-    """Translate Kitty Ctrl+letter press/release reports into prompt_toolkit events."""
+    """Translate Kitty key press/release reports into prompt_toolkit VT100 events."""
 
     def __init__(self, stdin, voice_key: str, on_release) -> None:
         parts = voice_key.casefold().split("-")
@@ -56,7 +56,8 @@ class KittyVoiceInput(Vt100Input):
         self._kitty_voice_code = ord(character)
         self._kitty_voice_modifiers = 5  # Kitty modifier value: Ctrl (4) + 1.
         self._kitty_event_pattern = re.compile(
-            r"\x1b\[(\d+);(\d+):([123])u"
+            r"\x1b\[(?:(?P<code>\d+);(?P<mods>\d+):(?P<event>[123])u|"
+            r"(?P<sequence>\d+);(?P<seqmods>\d+):(?P<seqevent>[123])(?P<final>[ABCDHF~]))"
         )
         self._on_voice_release = on_release
         self._pending_input = ""
@@ -65,80 +66,80 @@ class KittyVoiceInput(Vt100Input):
     def set_pending_input(self, value: str) -> None:
         self._pending_input += value
 
+    def _feed_kitty_functional_key(self, sequence: str, modifiers: int, final: str) -> None:
+        if modifiers == 1:
+            legacy = {
+                ("1", "A"): "\x1b[A",
+                ("1", "B"): "\x1b[B",
+                ("1", "C"): "\x1b[C",
+                ("1", "D"): "\x1b[D",
+                ("1", "H"): "\x1b[H",
+                ("1", "F"): "\x1b[F",
+                ("2", "~"): "\x1b[2~",
+                ("3", "~"): "\x1b[3~",
+                ("5", "~"): "\x1b[5~",
+                ("6", "~"): "\x1b[6~",
+                ("7", "~"): "\x1b[7~",
+                ("8", "~"): "\x1b[8~",
+                ("1", "P"): "\x1bOP",
+                ("1", "Q"): "\x1bOQ",
+                ("1", "R"): "\x1bOR",
+                ("1", "S"): "\x1bOS",
+                ("11", "~"): "\x1b[11~",
+                ("12", "~"): "\x1b[12~",
+                ("13", "~"): "\x1b[13~",
+                ("14", "~"): "\x1b[14~",
+            }
+            self.vt100_parser.feed(
+                legacy.get((sequence, final), f"\x1b[{sequence}{final}")
+            )
+        else:
+            self.vt100_parser.feed(f"\x1b[{sequence};{modifiers}{final}")
+
     def read_keys(self):
         data = self._pending_input + self.stdin_reader.read()
         self._pending_input = ""
         offset = 0
         for match in self._kitty_event_pattern.finditer(data):
             self.vt100_parser.feed(data[offset:match.start()])
-            key_code = int(match.group(1))
-            modifiers = int(match.group(2))
-            event_type = match.group(3)
-            if event_type == "1":
-                modifier_bits = modifiers - 1
-                if modifier_bits & 4 and 0x20 <= key_code <= 0x7E:
-                    # Preserve existing prompt_toolkit Ctrl+letter bindings.
-                    self.vt100_parser.feed(chr(key_code & 0x1F))
-                elif key_code in {9, 13, 27, 127}:
-                    self.vt100_parser.feed({9: "\\t", 13: "\\r", 27: "\\x1b", 127: "\\x7f"}[key_code])
-                elif 0 < key_code <= 0x10FFFF:
-                    self.vt100_parser.feed(chr(key_code))
-            elif (
-                event_type == "3"
-                and key_code == self._kitty_voice_code
-                and modifiers == self._kitty_voice_modifiers
-            ):
-                # Defer the release callback until prompt_toolkit has processed
-                # all key-down events returned by this read_keys() call.
-                try:
-                    asyncio.get_running_loop().call_soon(self._on_voice_release)
-                except RuntimeError:
-                    self._on_voice_release()
+            if match.group("final"):
+                event_type = match.group("seqevent")
+                if event_type == "1":
+                    self._feed_kitty_functional_key(
+                        match.group("sequence"),
+                        int(match.group("seqmods")),
+                        match.group("final"),
+                    )
+            else:
+                key_code = int(match.group("code"))
+                modifiers = int(match.group("mods"))
+                event_type = match.group("event")
+                if event_type == "1":
+                    modifier_bits = modifiers - 1
+                    if modifier_bits & 4 and 0x20 <= key_code <= 0x7E:
+                        # Keep prompt_toolkit's existing Ctrl+letter key bindings.
+                        self.vt100_parser.feed(chr(key_code & 0x1F))
+                    elif key_code in {9, 13, 27, 127}:
+                        self.vt100_parser.feed(
+                            {9: "\t", 13: "\r", 27: "\x1b", 127: "\x7f"}[key_code]
+                        )
+                    elif 0 < key_code <= 0x10FFFF:
+                        self.vt100_parser.feed(chr(key_code))
+                elif (
+                    event_type == "3"
+                    and key_code == self._kitty_voice_code
+                    and modifiers == self._kitty_voice_modifiers
+                ):
+                    # Run after prompt_toolkit processes key-down events from this read.
+                    try:
+                        asyncio.get_running_loop().call_soon(self._on_voice_release)
+                    except RuntimeError:
+                        self._on_voice_release()
             offset = match.end()
         self.vt100_parser.feed(data[offset:])
         result = self._buffer
         self._buffer = []
         return result
-
-
-class TranscriptPane(ScrollablePane):
-    """Scrollable transcript that follows new output until the user scrolls up."""
-
-    def __init__(self, content) -> None:
-        super().__init__(
-            content,
-            show_scrollbar=False,
-            keep_cursor_visible=False,
-            keep_focused_window_visible=False,
-        )
-        self.follow_latest = True
-        self.max_scroll = 0
-
-    def write_to_screen(self, screen, mouse_handlers, write_position, parent_style, erase_bg, z_index):
-        virtual_height = self.content.preferred_height(
-            write_position.width, self.max_available_height
-        ).preferred
-        self.max_scroll = max(0, virtual_height - write_position.height)
-        if self.follow_latest:
-            self.vertical_scroll = self.max_scroll
-        else:
-            self.vertical_scroll = min(self.vertical_scroll, self.max_scroll)
-        return super().write_to_screen(
-            screen, mouse_handlers, write_position, parent_style, erase_bg, z_index
-        )
-
-    def scroll_page_up(self) -> None:
-        self.follow_latest = False
-        self.vertical_scroll = max(0, self.vertical_scroll - 10)
-
-    def scroll_page_down(self) -> None:
-        self.vertical_scroll = min(self.max_scroll, self.vertical_scroll + 10)
-        if self.vertical_scroll >= self.max_scroll:
-            self.follow_latest = True
-
-    def scroll_to_latest(self) -> None:
-        self.follow_latest = True
-        self.vertical_scroll = self.max_scroll
 
 
 @dataclass(slots=True)

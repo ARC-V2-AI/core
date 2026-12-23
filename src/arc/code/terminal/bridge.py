@@ -216,6 +216,7 @@ class AgentBridge:
                 self.agent.initialize()
         elif feature == "notes":
             self.settings.notes_enabled = enabled
+            self.agent.notes.reminder_interval = 5 if enabled else 2_147_483_647
             if enabled and "notes" not in self.agent.tools:
                 self.agent.add_tools([make_notes_tool(self.agent.notes)])
             # SDK AgentNotes remain intact while hidden. Suppress reminders when
@@ -569,6 +570,7 @@ class AgentBridge:
             else:
                 self._network_allowed = True
                 self._recreate_sandbox()
+            self.emit({"type": "permission", "permission": permission, "enabled": True})
             return True
         return False
 

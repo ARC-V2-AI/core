@@ -328,7 +328,7 @@ def launch_code(workspace: Path, *, yes: bool = False) -> None:
         changed = _install_missing_services(console, yes=yes)
         _ensure_core(console, yes=yes, installed_services_changed=changed)
         _wait_for_services()
-        from arc.code.app import run_app
+        from arc.code.terminal.app import run_app
         console.print(f"[bold cyan]ARC CODE[/bold cyan] · {root}")
         run_app(root, os.getenv("ARC_RUNTIME_URL", "http://127.0.0.1:7842"))
     except KeyboardInterrupt:

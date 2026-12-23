@@ -1,0 +1,163 @@
+from __future__ import annotations
+
+import threading
+import time
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from arc.code.terminal.app import DisplayEntry, TerminalCodeApp
+from arc.code.terminal.bridge import AgentBridge, Interaction
+from arc.code.terminal.settings import CodeSettings
+
+
+def test_terminal_settings_enable_memory_and_notes_by_default():
+    settings = CodeSettings.load(Path("/nonexistent/arc-code-settings.json"))
+    assert settings.memory_enabled is True
+    assert settings.notes_enabled is True
+    assert settings.mode == "build"
+    assert settings.thinking == "medium"
+
+
+def test_terminal_settings_persist_and_restore_feature_toggles(tmp_path: Path):
+    path = tmp_path / "settings.json"
+    settings = CodeSettings(memory_enabled=False, notes_enabled=True, voice_key="c-r")
+    settings.save(path)
+
+    restored = CodeSettings.load(path)
+
+    assert restored.memory_enabled is False
+    assert restored.notes_enabled is True
+    assert restored.voice_key == "c-r"
+
+
+@pytest.mark.parametrize(
+    ("key", "value", "expected"),
+    [
+        ("memory_enabled", "off", False),
+        ("notes_enabled", "off", False),
+        ("mouse_enabled", "off", False),
+        ("mode", "auto", "auto"),
+        ("thinking", "high", "high"),
+        ("voice_mode", "toggle", "toggle"),
+    ],
+)
+def test_terminal_settings_update_values(key, value, expected):
+    settings = CodeSettings()
+    actual = CodeSettings.update_value(settings, key, value)
+    assert getattr(settings, key) == expected
+    assert actual == str(expected)
+
+
+def test_invalid_saved_numeric_settings_fall_back_to_defaults(tmp_path: Path):
+    path = tmp_path / "settings.json"
+    path.write_text('{"context_limit": "broken", "memory_enabled": true}', encoding="utf-8")
+    settings = CodeSettings.load(path)
+    assert settings.context_limit == 16_384
+    assert settings.memory_enabled is True
+
+
+def test_interaction_blocks_until_terminal_ui_resolves_it():
+    interaction = Interaction("permission", "Allow shell?", "Need to run tests.", ("allow", "deny"))
+    outcome: list[str] = []
+    worker = threading.Thread(target=lambda: outcome.append(interaction.wait()), daemon=True)
+    worker.start()
+
+    time.sleep(0.03)
+    assert worker.is_alive()
+    interaction.resolve("deny")
+    worker.join(timeout=1)
+
+    assert worker.is_alive() is False
+    assert outcome == ["deny"]
+
+
+def test_tool_and_reasoning_entries_are_collapsed_by_default():
+    tool_entry = DisplayEntry("tool", label="read_file", state="DONE")
+    reasoning_entry = DisplayEntry("reasoning", content="Plan", label="Model reasoning")
+    assert tool_entry.expanded is False
+    assert reasoning_entry.expanded is False
+
+
+def test_clicking_a_transcript_card_toggles_its_expanded_state():
+    entry = DisplayEntry("tool", label="read_file")
+    app = object.__new__(TerminalCodeApp)
+    app._entries = [entry]
+    app.application = SimpleNamespace(invalidate=lambda: None)
+
+    app._toggle_card(entry.identifier)
+    assert entry.expanded is True
+    app._toggle_card(entry.identifier)
+    assert entry.expanded is False
+
+
+def test_terminal_frontend_parses_dropped_paths_and_file_uris(tmp_path: Path):
+    first = tmp_path / "first file.txt"
+    second = tmp_path / "second.txt"
+    first.write_text("first", encoding="utf-8")
+    second.write_text("second", encoding="utf-8")
+    app = object.__new__(TerminalCodeApp)
+
+    paths, prompt = app._extract_dropped_paths(
+        f"Please inspect these files.\n{first}\nfile://{second}\n"
+    )
+
+    assert paths == [first.resolve(), second.resolve()]
+    assert prompt == "Please inspect these files."
+
+
+def test_prompt_toolkit_frontend_uses_sdk_bridge_and_no_textual_imports():
+    source_root = Path(__file__).parents[1] / "src" / "arc" / "code" / "terminal"
+    app_source = (source_root / "app.py").read_text(encoding="utf-8")
+    bridge_source = (source_root / "bridge.py").read_text(encoding="utf-8")
+
+    assert "from prompt_toolkit.application import Application" in app_source
+    assert "FormattedTextControl" in app_source
+    assert "from rich.markdown import Markdown" in app_source
+    assert "from arc_v2_inference_client import AgentEvent, StreamEvent" in app_source
+    assert "from textual" not in app_source
+    assert "self.client.agent(" in bridge_source
+    assert "memory=self.settings.memory_enabled" in bridge_source
+    assert "enable_notes=self.settings.notes_enabled" in bridge_source
+    assert "self.client.sandbox(" in bridge_source
+    assert "self.client.files.read(" in bridge_source
+    assert "self.client.audio.transcribe(" in app_source
+    assert "self.agent.stream(prompt, trace=True" in bridge_source
+
+
+def test_agent_sdk_memory_notes_and_compaction_are_configured_in_bridge():
+    source = (Path(__file__).parents[1] / "src" / "arc" / "code" / "terminal" / "bridge.py").read_text(encoding="utf-8")
+    assert "memory=self.settings.memory_enabled" in source
+    assert "enable_notes=self.settings.notes_enabled" in source
+    assert "compaction_enabled=True" in source
+    assert "compaction_threshold=0.72" in source
+    assert "make_memory_tool(self.client.memory)" in source
+    assert "make_notes_tool(self.agent.notes)" in source
+
+
+def test_shell_and_network_permissions_are_explicit_and_session_scoped():
+    source = (Path(__file__).parents[1] / "src" / "arc" / "code" / "terminal" / "bridge.py").read_text(encoding="utf-8")
+    assert '("allow", "deny")' in source
+    assert "Approval applies to this ARC Code session only" in source
+    assert 'if permission == "shell" and self._shell_allowed' in source
+    assert 'if permission == "network" and self._network_allowed' in source
+    assert "Auto Review rejected this dependency" in source
+    assert "Auto Review can assess the package choice" in source
+
+
+def test_long_running_process_tools_use_the_sdk_bubblewrap_sandbox():
+    source = (Path(__file__).parents[1] / "src" / "arc" / "code" / "terminal" / "bridge.py").read_text(encoding="utf-8")
+    assert "self._get_sandbox().start_process(command, cwd=guest_cwd)" in source
+    assert "sandbox.process_status(process_id)" in source
+    assert "sandbox.process_output(process_id)" in source
+    assert "sandbox.stop_process(process_id)" in source
+
+
+def test_browser_preflight_installs_host_playwright_only_after_interaction():
+    source = (Path(__file__).parents[1] / "src" / "arc" / "code" / "terminal" / "bridge.py").read_text(encoding="utf-8")
+    assert "def _approve_host_browser_install" in source
+    assert '("allow", "deny", "review")' in source
+    assert '"playwright>=1.45"' in source
+    assert '"playwright", "install", "chromium"' in source
+    assert "def _browser_inspect" in source

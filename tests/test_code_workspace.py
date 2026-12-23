@@ -1046,6 +1046,30 @@ def test_responsive_stylesheet_uses_flat_textual_selectors_not_nested_web_css():
     assert "Screen.-normal {\n        #" not in css
 
 
+def test_arc_code_stylesheet_uses_valid_textual_display_and_spacing_values() -> None:
+    import asyncio
+
+    from textual.app import App, ComposeResult
+    from textual.widgets import Static
+
+    from arc.code.app import CodingAgentApp
+
+    class StylesheetValidationApp(App[None]):
+        CSS = CodingAgentApp.CSS
+
+        def compose(self) -> ComposeResult:
+            yield Static("Validate the complete ARC Code stylesheet.")
+
+    async def validate_stylesheet() -> None:
+        app = StylesheetValidationApp()
+        async with app.run_test(size=(120, 40)):
+            pass
+
+    # Textual itself must parse the real production stylesheet. This catches
+    # unsupported browser-CSS values before the application reaches runtime.
+    asyncio.run(validate_stylesheet())
+
+
 def test_arc_code_uses_gallery_widgets_for_interactive_terminal_workflows():
     source = (Path(__file__).parents[1] / "src" / "arc" / "code" / "app.py").read_text(encoding="utf-8")
     imports = source.split("from textual.widgets import (", 1)[1].split(")", 1)[0]

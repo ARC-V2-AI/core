@@ -387,7 +387,10 @@ class TerminalCodeApp:
             scrollbar=False,
             wrap_lines=True,
             style="class:input",
-            completer=SlashCommandCompleter([item["name"] for item in self.bridge.custom_command_names()]),
+            completer=SlashCommandCompleter([
+                item["name"]
+                for item in getattr(self.bridge, "custom_command_names", lambda: [])()
+            ]),
             complete_while_typing=True,
         )
         self.completion_control = FormattedTextControl(self._render_completions)

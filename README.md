@@ -262,6 +262,16 @@ Execution modes:
 
 ARC Code requires the `inference-runtime` and `memory` services. On first launch it offers to install missing services through ARC Forge.
 
+**Project customization and recovery**
+
+- Project instructions: `AGENTS.md`, `CLAUDE.md` and `.claude/CLAUDE.md`.
+- Custom skills: discover `SKILL.md` files in `.claude/skills/`, `.agents/skills/` or `skills/`; matching skills are loaded progressively.
+- Custom slash commands: Markdown prompt templates under `.claude/commands/`; invoke them as `/command arguments`.
+- Long requests show an animated status line, elapsed time and task phase. Runtime metrics are shown only when emitted by the Runtime. An optional arithmetic mini-game may be offered after 18 seconds without an agent event; disable it with `/settings waiting_game off`.
+- ARC-managed `write_file` and `edit_file` operations are checkpointed. Use `/checkpoints` to inspect and `/rewind` to preview a conflict-aware restore. Shell side effects are not rolled back.
+
+See [ARC Code project customization](docs/CODE_CUSTOMIZATION.md) for the file formats and behavior.
+
 ### Legacy Textual frontend
 
 The former Textual-based interface in `src/arc/code/app.py` is **deprecated and abandoned**. It is not launched by `arc code` and receives no new features. It remains temporarily in the repository as a reference and for legacy regression tests while the prompt_toolkit frontend is stabilized.

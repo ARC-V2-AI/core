@@ -25,6 +25,7 @@ class CodeSettings:
     memory_enabled: bool = True
     notes_enabled: bool = True
     mouse_enabled: bool = True
+    waiting_game_enabled: bool = True
     voice_key: str = "c-r"
     voice_mode: str = "toggle"
     voice_language: str = "de"
@@ -70,7 +71,7 @@ class CodeSettings:
             setattr(self, name, max(lower, min(raw, upper)))
         if self.voice_language not in {"de", "en", "auto"}:
             self.voice_language = "de"
-        for name in ("memory_enabled", "notes_enabled", "mouse_enabled"):
+        for name in ("memory_enabled", "notes_enabled", "mouse_enabled", "waiting_game_enabled"):
             if not isinstance(getattr(self, name), bool):
                 setattr(self, name, True)
 
@@ -89,7 +90,7 @@ class CodeSettings:
     @classmethod
     def update_value(cls, settings: "CodeSettings", key: str, value: str) -> str:
         """Validate one interactive setting update and return its user-facing value."""
-        boolean_fields = {"memory_enabled", "notes_enabled", "mouse_enabled"}
+        boolean_fields = {"memory_enabled", "notes_enabled", "mouse_enabled", "waiting_game_enabled"}
         if key in boolean_fields:
             normalized = value.casefold()
             if normalized not in {"on", "off", "true", "false", "1", "0"}:

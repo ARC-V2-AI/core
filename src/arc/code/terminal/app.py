@@ -10,6 +10,7 @@ import asyncio
 import json
 import os
 import queue
+import random
 import re
 import select
 import shlex
@@ -63,14 +64,24 @@ class SlashCommandCompleter(Completer):
         "/compact": "Compact the current context",
         "/attach": "Attach a workspace file",
         "/voice": "Start or stop voice recording",
+        "/skills": "List discovered skills",
+        "/commands": "List custom slash commands",
+        "/checkpoints": "List recent file checkpoints",
+        "/rewind": "Preview restoring the latest checkpoint",
+        "/undo": "Alias for /rewind",
         "/clear": "Clear the current conversation",
         "/exit": "Exit ARC Code",
         "/quit": "Exit ARC Code",
     }
+
+    def __init__(self, custom_commands: list[str] | tuple[str, ...] = ()) -> None:
+        self.commands = dict(self.COMMANDS)
+        for name in custom_commands:
+            self.commands["/" + str(name)] = "Project slash command"
     VALUES = {
         "/mode": [("plan", "Read-only planning"), ("build", "Edit and execute with approval"), ("auto", "Autonomous workspace work")],
         "/thinking": [(value, f"{value.title()} reasoning effort") for value in ("auto", "none", "low", "medium", "high")],
-        "/settings": [(value, "Change this setting") for value in ("memory", "notes", "mouse", "voice_mode", "voice_key", "voice_language")],
+        "/settings": [(value, "Change this setting") for value in ("memory", "notes", "mouse", "waiting_game", "voice_mode", "voice_key", "voice_language")],
     }
     SETTING_VALUES = {
         "memory": ["on", "off"],
@@ -78,6 +89,7 @@ class SlashCommandCompleter(Completer):
         "mouse": ["on", "off"],
         "voice_mode": ["toggle", "press"],
         "voice_language": ["de", "en", "auto"],
+        "waiting_game": ["on", "off"],
     }
 
     def get_completions(self, document, complete_event):
@@ -87,7 +99,7 @@ class SlashCommandCompleter(Completer):
 
         if " " not in text:
             prefix = text.casefold()
-            for command, description in self.COMMANDS.items():
+            for command, description in self.commands.items():
                 if command.startswith(prefix):
                     yield Completion(
                         command[len(text):],
@@ -317,6 +329,16 @@ class TerminalCodeApp:
         self._worker: threading.Thread | None = None
         self._busy = False
         self._cancel_requested = False
+        self._turn_started_at = 0.0
+        self._last_activity_at = 0.0
+        self._runtime_metrics: dict[str, float] = {}
+        self._waiting_game_state: str | None = None
+        self._waiting_game_question: tuple[int, int, str] | None = None
+        self._waiting_game_answer: int | None = None
+        self._waiting_game_score = 0
+        self._waiting_game_feedback = ""
+        self._waiting_game_offer_dismissed = False
+        self._rewind_confirmation: dict[str, Any] | None = None
         self._pending_interaction: Interaction | None = None
         self._recording: subprocess.Popen[bytes] | None = None
         self._recording_path: Path | None = None
@@ -365,7 +387,7 @@ class TerminalCodeApp:
             scrollbar=False,
             wrap_lines=True,
             style="class:input",
-            completer=SlashCommandCompleter(),
+            completer=SlashCommandCompleter([item["name"] for item in self.bridge.custom_command_names()]),
             complete_while_typing=True,
         )
         self.completion_control = FormattedTextControl(self._render_completions)
@@ -419,6 +441,7 @@ class TerminalCodeApp:
             erase_when_done=False,
             min_redraw_interval=0.03,
             max_render_postpone_time=0.03,
+            refresh_interval=0.15,
         )
 
     def _build_key_bindings(self) -> KeyBindings:
@@ -564,6 +587,10 @@ class TerminalCodeApp:
                     self._add_info(f"Waiting for you · {payload.title}")
                 elif kind == "worker_done":
                     self._busy = False
+                    self._task_phase = "READY"
+                    self._waiting_game_state = None
+                    self._waiting_game_question = None
+                    self._waiting_game_answer = None
                     if isinstance(payload, dict):
                         result_text = str(payload.get("result") or "")
                         if result_text and self._current_text is not None and not self._current_text.content.strip():
@@ -598,12 +625,27 @@ class TerminalCodeApp:
                 elif kind == "warning":
                     self._add_warning(str(payload))
                 changed = True
+            now = time.monotonic()
+            if (
+                self._busy
+                and self.settings.waiting_game_enabled
+                and not self._waiting_game_offer_dismissed
+                and self._waiting_game_state is None
+                and self._pending_interaction is None
+                and self._last_activity_at
+                and now - self._last_activity_at >= 18.0
+            ):
+                self._waiting_game_state = "offer"
+                self._waiting_game_feedback = "Inference is taking a while. Play a quick mental-math game? [y/n]"
+                changed = True
             pulse = (
-                self._recording is not None and self._recording.poll() is None
-            ) or self._transcribing
+                (self._recording is not None and self._recording.poll() is None)
+                or self._transcribing
+                or self._busy
+            )
             if changed or pulse:
                 self.application.invalidate()
-            await asyncio.sleep(0.25 if pulse else 0.05)
+            await asyncio.sleep(0.20 if pulse else 0.05)
 
     def _handle_bridge_event(self, event: dict[str, Any]) -> None:
         kind = event.get("type")
@@ -621,9 +663,37 @@ class TerminalCodeApp:
             permission = str(event.get("permission") or "")
             if permission in self._permissions:
                 self._permissions[permission] = bool(event.get("enabled"))
+        elif kind == "checkpoint_saved":
+            checkpoint = event.get("checkpoint") or {}
+            files = checkpoint.get("files") or []
+            self._add_info(f"Checkpoint saved · {len(files)} file(s) · /rewind to inspect.")
+
+    def _record_runtime_metrics(self, payload: Any) -> None:
+        if not isinstance(payload, dict):
+            return
+        candidate = payload.get("runtime_metrics") or payload.get("metrics") or payload.get("details") or payload
+        if not isinstance(candidate, dict):
+            return
+        aliases = {
+            "queue_wait_ms": ("queue_wait_ms", "queue_ms"),
+            "prefill_ms": ("prefill_ms", "prompt_eval_ms"),
+            "ttft_ms": ("ttft_ms", "time_to_first_token_ms"),
+            "tokens_per_second": ("tokens_per_second", "generation_tokens_per_second"),
+        }
+        for label, keys in aliases.items():
+            value = next((candidate[key] for key in keys if key in candidate), None)
+            if isinstance(value, (int, float)) and not isinstance(value, bool):
+                number = float(value)
+                if 0 <= number < 1_000_000_000:
+                    self._runtime_metrics[label] = number
 
     def _handle_sdk_event(self, event: Any) -> None:
+        self._last_activity_at = time.monotonic()
         if isinstance(event, StreamEvent):
+            data = event.data if isinstance(event.data, dict) else {}
+            self._record_runtime_metrics(data)
+            if event.text or event.reasoning:
+                self._task_phase = "GENERATING"
             if event.text:
                 # A response-text segment closes the preceding reasoning block.
                 self._current_reasoning = None
@@ -640,7 +710,6 @@ class TerminalCodeApp:
                 self._current_reasoning.content = (
                     self._current_reasoning.content + event.reasoning
                 )[-20_000:]
-            data = event.data if isinstance(event.data, dict) else {}
             usage = data.get("usage")
             if isinstance(usage, dict):
                 self._update_usage(usage)
@@ -648,11 +717,13 @@ class TerminalCodeApp:
         if not isinstance(event, AgentEvent):
             return
         data = dict(event.data or {})
+        self._record_runtime_metrics(data)
         if event.type == "tool_call_started":
             # Tool boundaries split reasoning into distinct, independently
             # collapsible blocks instead of one transcript-wide paragraph.
             self._current_reasoning = None
             self._current_text = None
+            self._task_phase = "TOOL"
             call_id = str(data.get("call_id") or uuid.uuid4().hex)
             entry = self._tool_entries.get(call_id)
             if entry is None:
@@ -866,20 +937,41 @@ class TerminalCodeApp:
 
     def _render_interaction(self):
         request = self._pending_interaction
-        if request is None:
-            return []
-        pieces: list[tuple[str, str]] = [
-            ("class:interaction", f"\n{request.title}\n"),
-            ("", request.message + "\n"),
-        ]
-        if request.detail:
-            pieces.append(("class:muted", request.detail + "\n"))
-        if request.options:
-            pieces.append(("class:interaction", "  " + "   ".join(
-                f"{index + 1}) {option.replace('_', ' ').title()}"
-                for index, option in enumerate(request.options)
-            ) + "\n"))
-        pieces.append(("class:muted", "Enter a choice or response · /cancel to decline\n"))
+        pieces: list[tuple[str, str]] = []
+        if request is not None:
+            pieces.extend([
+                ("class:interaction", f"\n{request.title}\n"),
+                ("", request.message + "\n"),
+            ])
+            if request.detail:
+                pieces.append(("class:muted", request.detail + "\n"))
+            if request.options:
+                pieces.append(("class:interaction", "  " + "   ".join(
+                    f"{index + 1}) {option.replace('_', ' ').title()}"
+                    for index, option in enumerate(request.options)
+                ) + "\n"))
+            pieces.append(("class:muted", "Enter a choice or response · /cancel to decline\n"))
+        elif self._rewind_confirmation is not None:
+            files = self._rewind_confirmation.get("files") or []
+            pieces.extend([
+                ("class:interaction", "\nRestore the latest ARC checkpoint?\n"),
+                ("", "\n".join(f"  · {path}" for path in files[:12]) + ("\n" if files else "")),
+                ("class:muted", "Type yes to restore, or no to cancel. Conflicting external edits will be left untouched.\n"),
+            ])
+        elif self._waiting_game_state == "offer":
+            pieces.extend([
+                ("class:interaction", "\nWAITING MINI-GAME\n"),
+                ("", self._waiting_game_feedback + "\n"),
+                ("class:muted", "Type y to play or n to dismiss. Inference continues either way.\n"),
+            ])
+        elif self._waiting_game_state == "quiz":
+            question = self._waiting_game_question or (0, 0, "+")
+            pieces.extend([
+                ("class:interaction", "\nQUICK MATH · score " + str(self._waiting_game_score) + "\n"),
+                ("", f"{question[0]} {question[2]} {question[1]} = ?\n"),
+                ("class:muted", (self._waiting_game_feedback + "\n") if self._waiting_game_feedback else ""),
+                ("class:muted", "Enter an answer · q to stop. The model keeps working.\n"),
+            ])
         return pieces
 
     def _render_status(self):
@@ -891,7 +983,23 @@ class TerminalCodeApp:
         elif self._pending_interaction:
             left = "Waiting for your decision"
         elif self._busy:
-            left = self._task_phase
+            now = time.monotonic()
+            elapsed = max(0, int(now - self._turn_started_at)) if self._turn_started_at else 0
+            frames = ("⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏")
+            spinner = frames[int(now * 8) % len(frames)]
+            phase = self._task_phase if self._task_phase != "READY" else "PREPARING"
+            left = f"{spinner} {phase} {elapsed:02d}s"
+            metrics = []
+            if "queue_wait_ms" in self._runtime_metrics:
+                metrics.append(f"queue {self._runtime_metrics['queue_wait_ms'] / 1000:.1f}s")
+            if "prefill_ms" in self._runtime_metrics:
+                metrics.append(f"prefill {self._runtime_metrics['prefill_ms'] / 1000:.1f}s")
+            if "ttft_ms" in self._runtime_metrics:
+                metrics.append(f"TTFT {self._runtime_metrics['ttft_ms'] / 1000:.1f}s")
+            if "tokens_per_second" in self._runtime_metrics:
+                metrics.append(f"{self._runtime_metrics['tokens_per_second']:.1f} tok/s")
+            if metrics:
+                left += " · " + " ".join(metrics)
         else:
             left = "Ready"
         if self._context_prompt is None:
@@ -919,6 +1027,28 @@ class TerminalCodeApp:
         self.input_area.text = ""
         if self._pending_interaction is not None:
             self._resolve_interaction(value)
+            return
+        if self._rewind_confirmation is not None:
+            answer = value.casefold()
+            checkpoint = self._rewind_confirmation
+            self._rewind_confirmation = None
+            if answer in {"y", "yes", "restore"}:
+                try:
+                    result = self.bridge.rewind_checkpoint(str(checkpoint.get("id") or ""))
+                    self._add_info(f"Rewind complete · restored {len(result['restored'])} file(s).")
+                    if result["conflicts"]:
+                        self._add_warning("Skipped files changed since the checkpoint: " + ", ".join(result["conflicts"]))
+                    if result["errors"]:
+                        self._add_warning("Rewind errors: " + "; ".join(result["errors"]))
+                except Exception as exc:
+                    self._add_warning(f"Rewind failed: {type(exc).__name__}: {exc}")
+            else:
+                self._add_info("Rewind cancelled.")
+            self.application.invalidate()
+            return
+        if self._busy and (self._waiting_game_state is not None or value.casefold() == "/game"):
+            self._handle_waiting_game_input(value)
+            self.application.invalidate()
             return
         if self._settings_pending is not None:
             key, self._settings_pending = self._settings_pending, None
@@ -977,13 +1107,23 @@ class TerminalCodeApp:
             return options[index] if 0 <= index < len(options) else None
         return next((option for option in options if option.casefold() == normalized), None)
 
-    def _submit_prompt(self, prompt: str) -> None:
+    def _submit_prompt(self, prompt: str, *, display_prompt: str | None = None) -> None:
         self._worker = threading.Thread(
             target=self._run_agent_turn, args=(prompt,), daemon=True, name="arc-code-agent"
         )
         self._busy = True
         self._cancel_requested = False
-        self._entries.append(DisplayEntry("user", content=prompt))
+        self._turn_started_at = time.monotonic()
+        self._last_activity_at = self._turn_started_at
+        self._runtime_metrics.clear()
+        self._task_phase = "PREPARING"
+        self._waiting_game_state = None
+        self._waiting_game_question = None
+        self._waiting_game_answer = None
+        self._waiting_game_score = 0
+        self._waiting_game_feedback = ""
+        self._waiting_game_offer_dismissed = False
+        self._entries.append(DisplayEntry("user", content=display_prompt or prompt))
         self._current_text = DisplayEntry("assistant")
         self._entries.append(self._current_text)
         self._trim_entries()
@@ -1108,7 +1248,7 @@ class TerminalCodeApp:
         elif name == "/help":
             self._add_info(
                 "Commands: /help · /settings · /mode plan|build|auto · /thinking auto|none|low|medium|high "
-                "· /tools · /status · /compact · /attach PATH · /voice · /clear · /exit"
+                "· /tools · /status · /skills · /commands · /checkpoints · /rewind · /compact · /attach PATH · /voice · /clear · /exit"
             )
         elif name == "/mode":
             if not args:
@@ -1188,6 +1328,43 @@ class TerminalCodeApp:
                     self._add_info(f"Prepared {len(blocks)} attachment(s).")
         elif name == "/voice":
             self._toggle_voice_recording()
+        elif name == "/skills":
+            builtins = ["frontend", "debugging", "testing", "visual_qa", "git_review", "documentation", "research"]
+            custom = self.bridge.custom_skills()
+            lines = ["Built-in skills: " + ", ".join(builtins)]
+            lines.extend(f"{item['name']} — {item['description']}" for item in custom)
+            self._add_info("\n".join(lines))
+        elif name == "/commands":
+            custom = self.bridge.custom_command_names()
+            if not custom:
+                self._add_info("No custom commands found. Add Markdown files under .claude/commands/.")
+            else:
+                self._add_info("\n".join(
+                    f"/{item['name']} — {item['description'] or 'Custom project command'}"
+                    for item in custom
+                ))
+        elif name == "/checkpoints":
+            checkpoints = self.bridge.checkpoint_list()
+            if not checkpoints:
+                self._add_info("No ARC file checkpoints are available for this workspace.")
+            else:
+                self._add_info("\n".join(
+                    f"{'RESTORED' if item['restored'] else 'AVAILABLE'} · {item['id']} · "
+                    f"{item['label'][:64]} · {len(item['files'])} file(s)"
+                    for item in checkpoints
+                ))
+        elif name in {"/rewind", "/undo"}:
+            checkpoint = self.bridge.checkpoint_latest()
+            if checkpoint is None:
+                self._add_info("No unrestored checkpoint is available.")
+            else:
+                self._rewind_confirmation = checkpoint
+                self.application.invalidate()
+        elif name == "/game":
+            if self._busy:
+                self._start_waiting_game()
+            else:
+                self._add_info("The waiting game is available while ARC is processing a request.")
         elif name == "/clear":
             if self._busy:
                 self._add_warning("Cannot clear an active turn.")
@@ -1199,7 +1376,11 @@ class TerminalCodeApp:
                 self._current_text = None
                 self._add_info("Conversation cleared. Notes for this task were reset by the SDK.")
         else:
-            self._add_warning(f"Unknown command: {name}. Type /help.")
+            expanded = self.bridge.expand_custom_command(name.lstrip("/"), args)
+            if expanded:
+                self._submit_prompt(expanded, display_prompt=command)
+            else:
+                self._add_warning(f"Unknown command: {name}. Type /help or /commands.")
 
     def _handle_settings(self, args: list[str]) -> None:
         if not args:
@@ -1212,11 +1393,15 @@ class TerminalCodeApp:
                 f"4) Voice mode    {self.settings.voice_mode.upper()}\n"
                 f"5) Voice key     {self.settings.voice_key}\n"
                 f"6) Voice language {self.settings.voice_language}\n"
+                f"7) Waiting game  {'ON' if self.settings.waiting_game_enabled else 'OFF'}\n"
                 "Enter a number to toggle/select, or use /settings <name> <value>."
             )
             return
-        if len(args) == 1 and self._settings_menu and args[0] in {"1", "2", "3"}:
-            key = {"1": "memory_enabled", "2": "notes_enabled", "3": "mouse_enabled"}[args[0]]
+        if len(args) == 1 and self._settings_menu and args[0] in {"1", "2", "3", "7"}:
+            key = {
+                "1": "memory_enabled", "2": "notes_enabled",
+                "3": "mouse_enabled", "7": "waiting_game_enabled",
+            }[args[0]]
             current = bool(getattr(self.settings, key))
             value = "off" if current else "on"
             args = [key.removesuffix("_enabled"), value]
@@ -1226,10 +1411,13 @@ class TerminalCodeApp:
             self._add_info(f"Enter a value for {key}:")
             return
         if len(args) != 2:
-            self._add_warning("Usage: /settings <memory|notes|mouse|voice_mode|voice_key|voice_language> <value>")
+            self._add_warning("Usage: /settings <memory|notes|mouse|waiting_game|voice_mode|voice_key|voice_language> <value>")
             return
         key = args[0].casefold()
-        aliases = {"memory": "memory_enabled", "notes": "notes_enabled", "mouse": "mouse_enabled"}
+        aliases = {
+            "memory": "memory_enabled", "notes": "notes_enabled",
+            "mouse": "mouse_enabled", "waiting_game": "waiting_game_enabled",
+        }
         key = aliases.get(key, key)
         try:
             self._voice_binding_warning = None
@@ -1253,6 +1441,53 @@ class TerminalCodeApp:
                 self._add_warning(self._voice_binding_warning)
         except ValueError as exc:
             self._add_warning(str(exc))
+
+
+    def _next_waiting_question(self) -> None:
+        first = random.randint(3, 24)
+        second = random.randint(2, 19)
+        operation = random.choice(("+", "-"))
+        answer = first + second if operation == "+" else first - second
+        self._waiting_game_question = (first, second, operation)
+        self._waiting_game_answer = answer
+
+    def _start_waiting_game(self) -> None:
+        self._waiting_game_state = "quiz"
+        self._waiting_game_score = 0
+        self._waiting_game_feedback = "Quick arithmetic. Quit with q."
+        self._next_waiting_question()
+        self.application.invalidate()
+
+    def _handle_waiting_game_input(self, value: str) -> None:
+        normalized = value.strip().casefold()
+        if normalized == "/game" or (self._waiting_game_state == "offer" and normalized in {"y", "yes", "play"}):
+            self._start_waiting_game()
+            return
+        if self._waiting_game_state == "offer":
+            if normalized in {"n", "no", "skip", "q"}:
+                self._waiting_game_state = None
+                self._waiting_game_offer_dismissed = True
+                self._add_info("Waiting game dismissed. ARC continues working.")
+            else:
+                self._add_warning("Type y to play or n to dismiss the waiting game.")
+            return
+        if self._waiting_game_state == "quiz":
+            if normalized in {"q", "quit", "exit", "/skip"}:
+                self._waiting_game_state = None
+                self._waiting_game_offer_dismissed = True
+                self._add_info(f"Waiting game closed · score {self._waiting_game_score}.")
+                return
+            try:
+                guess = int(normalized)
+            except ValueError:
+                self._add_warning("Enter an integer answer or q to stop.")
+                return
+            if guess == self._waiting_game_answer:
+                self._waiting_game_score += 1
+                self._waiting_game_feedback = "Correct. +1 point."
+            else:
+                self._waiting_game_feedback = f"Not quite; the answer was {self._waiting_game_answer}."
+            self._next_waiting_question()
 
     def _on_voice_key_release(self) -> None:
         if self._voice_mode_active == "press" and self._recording is not None:

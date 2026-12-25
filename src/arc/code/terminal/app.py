@@ -768,11 +768,9 @@ class TerminalCodeApp:
 
     def _handle_sdk_event(self, event: Any) -> None:
         now = time.monotonic()
-        if (
-            self._waiting_game_process is not None
-            and self._last_activity_at
-            and now - self._last_activity_at >= 2.0
-        ):
+        game_process = getattr(self, "_waiting_game_process", None)
+        last_activity = getattr(self, "_last_activity_at", 0.0)
+        if game_process is not None and last_activity and now - last_activity >= 2.0:
             self._send_waiting_game_window_event({"type": "agent_activity"})
             self._waiting_game_paused = True
         self._last_activity_at = now

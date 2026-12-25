@@ -753,3 +753,10 @@ def test_agent_instructions_encourage_notes_focused_edits_and_verification():
     assert "prefer edit_file" in SYSTEM_INSTRUCTIONS
     assert "verify the result" in SYSTEM_INSTRUCTIONS
     assert "ask the user" in SYSTEM_INSTRUCTIONS
+
+
+def test_missing_desktop_gui_uses_terminal_game_fallback_without_retrying():
+    app = object.__new__(TerminalCodeApp)
+    app._waiting_game_gui_failed = True
+
+    assert app._launch_waiting_game_window() is False

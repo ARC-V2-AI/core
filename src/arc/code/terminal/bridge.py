@@ -25,8 +25,10 @@ from arc_v2_inference_client import AgentEvent, InferenceClient, StreamEvent, to
 from arc_v2_inference_client.memory_tools import make_memory_tool
 from arc_v2_inference_client.notes import make_notes_tool
 
+from arc.code.checkpoints import CheckpointError, CheckpointStore
+from arc.code.project_config import discover_custom_commands, expand_custom_command, load_project_instructions
 from arc.code.policy import unattended_command_policy
-from arc.code.skills import format_skill_guidance, select_skills
+from arc.code.skills import discover_custom_skills, format_skill_guidance, select_skills
 from arc.code.workspace import (
     DOCUMENT_SUFFIXES, IGNORED_DIRS, TEXT_SUFFIXES, atomic_write_text,
     is_sensitive_path, resolve_workspace_path, unified_file_diff,
@@ -116,6 +118,9 @@ class AgentBridge:
     ) -> None:
         self.workspace = workspace.expanduser().resolve()
         self.workspace.mkdir(parents=True, exist_ok=True)
+        self.checkpoints = CheckpointStore(self.workspace)
+        self._active_checkpoint: str | None = None
+        self.project_instruction_sources: list[str] = []
         self.settings = settings
         self.emit = emit
         self.request_interaction = request_interaction
@@ -471,8 +476,15 @@ class AgentBridge:
                 return {"ok": False, "denied": True, "message": "Sensitive files cannot be written."}
             if len(content.encode("utf-8")) > 2_000_000:
                 return {"ok": False, "error": "file_too_large", "limit_bytes": 2_000_000}
+            if self._active_checkpoint is None:
+                return {"ok": False, "error": "checkpoint_unavailable", "message": "ARC could not create a safe file checkpoint; refusing an untracked edit."}
+            try:
+                self.checkpoints.capture(target)
+            except CheckpointError as exc:
+                return {"ok": False, "error": "checkpoint_failed", "message": str(exc)}
             previous = target.read_text(encoding="utf-8", errors="replace") if target.is_file() else None
             atomic_write_text(target, content)
+            self.checkpoints.record_after(target)
             diff = unified_file_diff(target.relative_to(self.workspace).as_posix(), previous, content)
             return {
                 "ok": True, "path": target.relative_to(self.workspace).as_posix(),
@@ -509,8 +521,15 @@ class AgentBridge:
             if count != 1:
                 return {"ok": False, "error": "match_count", "matches": count,
                         "message": "old_text must match exactly once; read the file and narrow the edit."}
+            if self._active_checkpoint is None:
+                return {"ok": False, "error": "checkpoint_unavailable", "message": "ARC could not create a safe file checkpoint; refusing an untracked edit."}
+            try:
+                self.checkpoints.capture(target)
+            except CheckpointError as exc:
+                return {"ok": False, "error": "checkpoint_failed", "message": str(exc)}
             after = before.replace(old_text, new_text, 1)
             atomic_write_text(target, after)
+            self.checkpoints.record_after(target)
             return {
                 "ok": True, "path": target.relative_to(self.workspace).as_posix(),
                 "diff": unified_file_diff(target.relative_to(self.workspace).as_posix(), before, after)[:8_000],
@@ -1111,9 +1130,52 @@ class AgentBridge:
         self.settings.mode = mode
         self._apply_feature_settings()
 
+    def custom_command_names(self) -> list[dict[str, str]]:
+        return [
+            {"name": name, "description": str(item.get("description") or "")}
+            for name, item in sorted(discover_custom_commands(self.workspace).items())
+        ]
+
+    def expand_custom_command(self, name: str, arguments: list[str]) -> str | None:
+        return expand_custom_command(self.workspace, name, arguments)
+
+    def custom_skills(self) -> list[dict[str, str]]:
+        return [
+            {"name": item["name"], "description": item["description"], "path": item["path"]}
+            for item in discover_custom_skills(self.workspace)
+        ]
+
+    def checkpoint_list(self, limit: int = 10) -> list[dict[str, Any]]:
+        return self.checkpoints.list(limit=limit)
+
+    def checkpoint_latest(self) -> dict[str, Any] | None:
+        return self.checkpoints.latest()
+
+    def rewind_checkpoint(self, checkpoint_id: str) -> dict[str, Any]:
+        return self.checkpoints.restore(checkpoint_id)
+
     def stream(self, prompt: str):
-        """Yield SDK stream events; do not duplicate SDK Agent/Tool/Memory logic."""
+        """Yield SDK stream events; checkpoint ARC file edits and add project guidance."""
         self._busy = True
+        if self.settings.mode != "plan":
+            try:
+                self._active_checkpoint = self.checkpoints.begin(prompt)
+                self.emit({"type": "info", "message": "File checkpoint created for this task."})
+            except Exception as exc:
+                self._active_checkpoint = None
+                self.emit({"type": "warning", "message": f"Safe file checkpoint unavailable; ARC-managed edits are disabled for this turn: {exc}"})
+        else:
+            self._active_checkpoint = None
+
+        project_guidance, sources = load_project_instructions(self.workspace)
+        self.project_instruction_sources = sources
+        if project_guidance:
+            prompt = project_guidance + "\n\nUSER TASK:\n" + prompt
+        selected_skills = select_skills(prompt, workspace=self.workspace)
+        skill_guidance = format_skill_guidance(selected_skills, workspace=self.workspace)
+        if skill_guidance:
+            prompt = skill_guidance + "\n\n" + prompt
+
         params: dict[str, Any] = {
             "max_output_tokens": self.settings.max_output_tokens,
             "max_tool_call_tokens": self.settings.max_tool_call_tokens,
@@ -1143,6 +1205,15 @@ class AgentBridge:
             flush_events = getattr(self.agent, "flush_events", None)
             if callable(flush_events):
                 flush_events()
+            checkpoint_summary = None
+            try:
+                checkpoint_summary = self.checkpoints.finish()
+            except Exception as exc:
+                self.emit({"type": "warning", "message": f"Could not finalize task checkpoint: {exc}"})
+            finally:
+                self._active_checkpoint = None
+            if checkpoint_summary:
+                self.emit({"type": "checkpoint_saved", "checkpoint": checkpoint_summary})
             try:
                 self.agent.save(title=f"ARC Code · {self.workspace.name}")
                 self.session_id = self.agent.session_id

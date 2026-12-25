@@ -267,7 +267,7 @@ ARC Code requires the `inference-runtime` and `memory` services. On first launch
 - Project instructions: `AGENTS.md`, `CLAUDE.md` and `.claude/CLAUDE.md`.
 - Custom skills: discover `SKILL.md` files in `.claude/skills/`, `.agents/skills/` or `skills/`; matching skills are loaded progressively.
 - Custom slash commands: Markdown prompt templates under `.claude/commands/`; invoke them as `/command arguments`.
-- Long requests show an animated status line, elapsed time and task phase. Runtime metrics are shown only when emitted by the Runtime. An optional arithmetic mini-game may be offered after 18 seconds without an agent event; disable it with `/settings waiting_game off`.
+- Long requests show an animated status line, elapsed time and task phase. Runtime metrics are shown only when emitted by the Runtime. After 18 seconds without an agent event, an optional arithmetic mini-game opens in a separate desktop window. It pauses and displays a clear banner when agent activity resumes; if the desktop GUI is unavailable, ARC falls back to the terminal game. Disable the automatic offer with `/settings waiting_game off`.
 - ARC-managed `write_file` and `edit_file` operations are checkpointed. Use `/checkpoints` to inspect and `/rewind` to preview a conflict-aware restore. Shell side effects are not rolled back.
 
 See [ARC Code project customization](docs/CODE_CUSTOMIZATION.md) for the file formats and behavior.

@@ -8,11 +8,12 @@ from types import SimpleNamespace
 import pytest
 
 from arc_v2_inference_client import AgentEvent, StreamEvent
+from prompt_toolkit.keys import Keys
 
 from arc.code.terminal.app import (
     DisplayEntry, KittyVoiceInput, SlashCommandCompleter, TerminalCodeApp, TranscriptPane,
 )
-from arc.code.terminal.bridge import AgentBridge, Interaction
+from arc.code.terminal.bridge import AgentBridge, Interaction, SYSTEM_INSTRUCTIONS
 from arc.code.terminal.settings import CodeSettings
 
 
@@ -713,3 +714,42 @@ def test_transcript_can_scroll_pagewise_and_directly_to_the_top():
     assert pane.vertical_scroll == 500
     assert pane.follow_latest is True
 
+
+
+def test_transcript_scroll_controls_override_the_focused_input_editor():
+    app = object.__new__(TerminalCodeApp)
+    app._voice_key = "c-r"
+    bindings = app._build_key_bindings()
+
+    page_up = bindings.get_bindings_for_keys((Keys.PageUp,))
+    page_down = bindings.get_bindings_for_keys((Keys.PageDown,))
+    ctrl_up = bindings.get_bindings_for_keys((Keys.ControlUp,))
+    ctrl_down = bindings.get_bindings_for_keys((Keys.ControlDown,))
+
+    assert page_up and all(binding.is_global() for binding in page_up)
+    assert page_down and all(binding.is_global() for binding in page_down)
+    assert ctrl_up and all(binding.is_global() for binding in ctrl_up)
+    assert ctrl_down and all(binding.is_global() for binding in ctrl_down)
+
+
+def test_transcript_pane_scroll_by_clamps_and_disables_follow_latest():
+    pane = object.__new__(TranscriptPane)
+    pane.vertical_scroll = 30
+    pane.max_scroll = 100
+    pane.follow_latest = True
+
+    pane.scroll_by(-12)
+    assert pane.vertical_scroll == 18
+    assert pane.follow_latest is False
+
+    pane.scroll_by(500)
+    assert pane.vertical_scroll == 100
+    assert pane.follow_latest is True
+
+
+def test_agent_instructions_encourage_notes_focused_edits_and_verification():
+    assert "LONG-TASK CONTINUITY" in SYSTEM_INSTRUCTIONS
+    assert "FILE-EDITING DISCIPLINE" in SYSTEM_INSTRUCTIONS
+    assert "prefer edit_file" in SYSTEM_INSTRUCTIONS
+    assert "verify the result" in SYSTEM_INSTRUCTIONS
+    assert "ask the user" in SYSTEM_INSTRUCTIONS

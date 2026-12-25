@@ -265,6 +265,7 @@ class TranscriptPane(ScrollablePane):
             show_scrollbar=False,
             keep_cursor_visible=False,
             keep_focused_window_visible=False,
+            height=Dimension(min=0, weight=1),
         )
         self.follow_latest = True
         self.max_scroll = 0
@@ -284,10 +285,16 @@ class TranscriptPane(ScrollablePane):
             screen, mouse_handlers, write_position, parent_style, erase_bg, z_index
         )
 
+    def scroll_by(self, lines: int) -> None:
+        if lines < 0:
+            self.follow_latest = False
+        self.vertical_scroll = max(0, min(self.max_scroll, self.vertical_scroll + int(lines)))
+        if self.vertical_scroll >= self.max_scroll:
+            self.follow_latest = True
+
     def scroll_page_up(self) -> None:
-        self.follow_latest = False
         step = max(5, getattr(self, "viewport_height", 12) - 2)
-        self.vertical_scroll = max(0, self.vertical_scroll - step)
+        self.scroll_by(-step)
 
     def scroll_to_top(self) -> None:
         self.follow_latest = False
@@ -295,9 +302,7 @@ class TranscriptPane(ScrollablePane):
 
     def scroll_page_down(self) -> None:
         step = max(5, getattr(self, "viewport_height", 12) - 2)
-        self.vertical_scroll = min(self.max_scroll, self.vertical_scroll + step)
-        if self.vertical_scroll >= self.max_scroll:
-            self.follow_latest = True
+        self.scroll_by(step)
 
     def scroll_to_latest(self) -> None:
         self.follow_latest = True
@@ -338,6 +343,10 @@ class TerminalCodeApp:
         self._waiting_game_score = 0
         self._waiting_game_feedback = ""
         self._waiting_game_offer_dismissed = False
+        self._waiting_game_process: subprocess.Popen[str] | None = None
+        self._waiting_game_writer_lock = threading.Lock()
+        self._waiting_game_reader: threading.Thread | None = None
+        self._waiting_game_paused = False
         self._rewind_confirmation: dict[str, Any] | None = None
         self._pending_interaction: Interaction | None = None
         self._recording: subprocess.Popen[bytes] | None = None
@@ -491,32 +500,49 @@ class TerminalCodeApp:
         def _voice(event) -> None:
             self._toggle_voice_recording()
 
-        @bindings.add("pageup")
+        # Global, eager bindings prevent the focused input TextArea from
+        # consuming transcript-navigation keys.
+        @bindings.add("pageup", eager=True, is_global=True)
         def _scroll_up(event) -> None:
             self.transcript_pane.scroll_page_up()
             self.application.invalidate()
 
-        @bindings.add("pagedown")
+        @bindings.add("pagedown", eager=True, is_global=True)
         def _scroll_down(event) -> None:
             self.transcript_pane.scroll_page_down()
             self.application.invalidate()
 
-        @bindings.add("end")
+        @bindings.add("c-up", eager=True, is_global=True)
+        def _scroll_line_up(event) -> None:
+            self.transcript_pane.scroll_by(-3)
+            self.application.invalidate()
+
+        @bindings.add("c-down", eager=True, is_global=True)
+        def _scroll_line_down(event) -> None:
+            self.transcript_pane.scroll_by(3)
+            self.application.invalidate()
+
+        @bindings.add("<scroll-up>", eager=True, is_global=True)
+        def _mouse_scroll_up(event) -> None:
+            self.transcript_pane.scroll_by(-3)
+            self.application.invalidate()
+
+        @bindings.add("<scroll-down>", eager=True, is_global=True)
+        def _mouse_scroll_down(event) -> None:
+            self.transcript_pane.scroll_by(3)
+            self.application.invalidate()
+
+        @bindings.add("c-end", eager=True, is_global=True)
         def _scroll_latest(event) -> None:
             self.transcript_pane.scroll_to_latest()
             self.application.invalidate()
 
-        @bindings.add("home")
-        def _scroll_top(event) -> None:
-            self.transcript_pane.scroll_to_top()
-            self.application.invalidate()
-
-        @bindings.add("c-home")
+        @bindings.add("c-home", eager=True, is_global=True)
         def _scroll_absolute_top(event) -> None:
             self.transcript_pane.scroll_to_top()
             self.application.invalidate()
 
-        @bindings.add("c-l")
+        @bindings.add("c-l", eager=True, is_global=True)
         def _redraw(event) -> None:
             self.transcript_pane.scroll_to_latest()
             self.application.invalidate()
@@ -566,6 +592,7 @@ class TerminalCodeApp:
             pump.cancel()
             if self._recording is not None:
                 self._stop_recording_process()
+            self._close_waiting_game_window()
             if self._kitty_protocol_enabled:
                 sys.stdout.write("\x1b[<u")
                 sys.stdout.flush()
@@ -588,7 +615,10 @@ class TerminalCodeApp:
                 elif kind == "interaction":
                     self._pending_interaction = payload
                     self._add_info(f"Waiting for you · {payload.title}")
+                elif kind == "game_window":
+                    self._handle_waiting_game_window_event(payload)
                 elif kind == "worker_done":
+                    self._send_waiting_game_window_event({"type": "agent_done"})
                     self._busy = False
                     self._task_phase = "READY"
                     self._waiting_game_state = None
@@ -635,11 +665,15 @@ class TerminalCodeApp:
                 and not self._waiting_game_offer_dismissed
                 and self._waiting_game_state is None
                 and self._pending_interaction is None
+                and self._waiting_game_process is None
                 and self._last_activity_at
                 and now - self._last_activity_at >= 18.0
             ):
-                self._waiting_game_state = "offer"
-                self._waiting_game_feedback = "Inference is taking a while. Play a quick mental-math game? [y/n]"
+                if not self._launch_waiting_game_window():
+                    self._waiting_game_state = "offer"
+                    self._waiting_game_feedback = (
+                        "The separate game window is unavailable. Play here? [y/n]"
+                    )
                 changed = True
             pulse = (
                 (self._recording is not None and self._recording.poll() is None)
@@ -649,6 +683,48 @@ class TerminalCodeApp:
             if changed or pulse:
                 self.application.invalidate()
             await asyncio.sleep(0.20 if pulse else 0.05)
+
+    def _handle_waiting_game_window_event(self, payload: Any) -> None:
+        if not isinstance(payload, tuple) or len(payload) != 2:
+            return
+        process, event = payload
+        if process is not self._waiting_game_process or not isinstance(event, dict):
+            return
+        kind = str(event.get("type") or "")
+        if kind == "error":
+            self._waiting_game_process = None
+            self._waiting_game_paused = False
+            self._waiting_game_state = "offer" if self._busy else None
+            self._waiting_game_offer_dismissed = False
+            self._waiting_game_feedback = (
+                "The desktop game window could not start. Play here? [y/n]"
+            )
+            self._add_warning(
+                "Separate game window unavailable: "
+                + str(event.get("message") or "unknown GUI error")
+                + ". Using the terminal fallback."
+            )
+        elif kind == "closed":
+            self._waiting_game_process = None
+            self._waiting_game_paused = False
+            self._waiting_game_state = None
+            self._waiting_game_offer_dismissed = True
+        elif kind == "started":
+            self._waiting_game_state = None
+            self._waiting_game_paused = False
+            self._add_info("Waiting mini-game opened in its own window.")
+        elif kind == "paused":
+            self._waiting_game_paused = True
+        elif kind == "resumed":
+            self._waiting_game_paused = False
+        elif kind == "dismissed":
+            self._waiting_game_state = None
+            self._waiting_game_offer_dismissed = True
+            self._add_info("Waiting mini-game dismissed.")
+        elif kind == "answer" and event.get("correct"):
+            score = event.get("score")
+            if isinstance(score, int):
+                self._add_info(f"Mini-game · score {score}")
 
     def _handle_bridge_event(self, event: dict[str, Any]) -> None:
         kind = event.get("type")
@@ -691,7 +767,15 @@ class TerminalCodeApp:
                     self._runtime_metrics[label] = number
 
     def _handle_sdk_event(self, event: Any) -> None:
-        self._last_activity_at = time.monotonic()
+        now = time.monotonic()
+        if (
+            self._waiting_game_process is not None
+            and self._last_activity_at
+            and now - self._last_activity_at >= 2.0
+        ):
+            self._send_waiting_game_window_event({"type": "agent_activity"})
+            self._waiting_game_paused = True
+        self._last_activity_at = now
         if isinstance(event, StreamEvent):
             data = event.data if isinstance(event.data, dict) else {}
             self._record_runtime_metrics(data)
@@ -1014,7 +1098,7 @@ class TerminalCodeApp:
             f"SHELL {'ON' if self._permissions['shell'] else 'OFF'}"
             f"  NET {'ON' if self._permissions['network'] else 'OFF'}"
         )
-        navigation = "PageUp scroll  End latest" if self.transcript_pane.follow_latest else "New output paused  End latest"
+        navigation = "PgUp/PgDn scroll · Ctrl+End latest" if self.transcript_pane.follow_latest else "New output paused · Ctrl+End latest"
         voice = f"{self._voice_key.upper()} voice"
         return [
             (
@@ -1126,6 +1210,8 @@ class TerminalCodeApp:
         self._waiting_game_score = 0
         self._waiting_game_feedback = ""
         self._waiting_game_offer_dismissed = False
+        self._waiting_game_paused = False
+        self._send_waiting_game_window_event({"type": "agent_started"})
         self._entries.append(DisplayEntry("user", content=display_prompt or prompt))
         self._current_text = DisplayEntry("assistant")
         self._entries.append(self._current_text)
@@ -1454,12 +1540,95 @@ class TerminalCodeApp:
         self._waiting_game_question = (first, second, operation)
         self._waiting_game_answer = answer
 
+    def _send_waiting_game_window_event(self, event: dict[str, Any]) -> None:
+        process = self._waiting_game_process
+        if process is None or process.poll() is not None or process.stdin is None:
+            return
+        try:
+            with self._waiting_game_writer_lock:
+                process.stdin.write(json.dumps(event, ensure_ascii=False) + "\n")
+                process.stdin.flush()
+        except (BrokenPipeError, OSError, ValueError):
+            pass
+
+    def _read_waiting_game_window(self, process: subprocess.Popen[str]) -> None:
+        try:
+            if process.stdout is not None:
+                for line in process.stdout:
+                    try:
+                        event = json.loads(line)
+                    except (json.JSONDecodeError, TypeError):
+                        continue
+                    if self._events is not None and isinstance(event, dict):
+                        self._events.put_nowait(("game_window", (process, event)))
+        finally:
+            try:
+                return_code = process.wait()
+            except Exception:
+                return_code = None
+            if self._events is not None:
+                self._events.put_nowait((
+                    "game_window", (process, {"type": "closed", "returncode": return_code})
+                ))
+
+    def _launch_waiting_game_window(self) -> bool:
+        current = self._waiting_game_process
+        if current is not None and current.poll() is None:
+            return True
+        script = Path(__file__).with_name("game_window.py")
+        if not script.is_file():
+            return False
+        try:
+            process = subprocess.Popen(
+                [sys.executable, "-u", str(script)],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                text=True,
+                encoding="utf-8",
+                bufsize=1,
+            )
+        except (OSError, ValueError):
+            return False
+        self._waiting_game_process = process
+        self._waiting_game_offer_dismissed = False
+        self._waiting_game_reader = threading.Thread(
+            target=self._read_waiting_game_window,
+            args=(process,),
+            daemon=True,
+            name="arc-code-game-window",
+        )
+        self._waiting_game_reader.start()
+        return True
+
+    def _close_waiting_game_window(self) -> None:
+        process = self._waiting_game_process
+        self._waiting_game_process = None
+        if process is None or process.poll() is not None:
+            return
+        try:
+            with self._waiting_game_writer_lock:
+                if process.stdin is not None:
+                    process.stdin.write('{"type":"shutdown"}\n')
+                    process.stdin.flush()
+            process.wait(timeout=1.0)
+        except (BrokenPipeError, OSError, ValueError, subprocess.TimeoutExpired):
+            try:
+                process.terminate()
+                process.wait(timeout=1.0)
+            except (OSError, subprocess.TimeoutExpired):
+                process.kill()
+
     def _start_waiting_game(self) -> None:
+        if self._launch_waiting_game_window():
+            self._waiting_game_state = None
+            self.application.invalidate()
+            return
+        # Headless or minimal installations retain the original in-terminal game.
         self._waiting_game_state = "quiz"
         self._waiting_game_score = 0
         self._waiting_game_feedback = "Quick arithmetic. Quit with q."
         self._next_waiting_question()
-        self.application.invalidate()
 
     def _handle_waiting_game_input(self, value: str) -> None:
         normalized = value.strip().casefold()

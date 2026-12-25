@@ -347,6 +347,7 @@ class TerminalCodeApp:
         self._waiting_game_writer_lock = threading.Lock()
         self._waiting_game_reader: threading.Thread | None = None
         self._waiting_game_paused = False
+        self._waiting_game_gui_failed = False
         self._rewind_confirmation: dict[str, Any] | None = None
         self._pending_interaction: Interaction | None = None
         self._recording: subprocess.Popen[bytes] | None = None
@@ -666,6 +667,7 @@ class TerminalCodeApp:
                 and self._waiting_game_state is None
                 and self._pending_interaction is None
                 and self._waiting_game_process is None
+                and not self._waiting_game_gui_failed
                 and self._last_activity_at
                 and now - self._last_activity_at >= 18.0
             ):
@@ -694,6 +696,7 @@ class TerminalCodeApp:
         if kind == "error":
             self._waiting_game_process = None
             self._waiting_game_paused = False
+            self._waiting_game_gui_failed = True
             self._waiting_game_state = "offer" if self._busy else None
             self._waiting_game_offer_dismissed = False
             self._waiting_game_feedback = (
@@ -1209,6 +1212,7 @@ class TerminalCodeApp:
         self._waiting_game_feedback = ""
         self._waiting_game_offer_dismissed = False
         self._waiting_game_paused = False
+        self._waiting_game_gui_failed = False
         self._send_waiting_game_window_event({"type": "agent_started"})
         self._entries.append(DisplayEntry("user", content=display_prompt or prompt))
         self._current_text = DisplayEntry("assistant")
@@ -1570,6 +1574,8 @@ class TerminalCodeApp:
                 ))
 
     def _launch_waiting_game_window(self) -> bool:
+        if getattr(self, "_waiting_game_gui_failed", False):
+            return False
         current = self._waiting_game_process
         if current is not None and current.poll() is None:
             return True

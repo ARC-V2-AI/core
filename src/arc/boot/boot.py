@@ -6,6 +6,7 @@ import os
 from arc.foundation.constants import ARC_DIR, ENV_LOADED, make_default_env
 from arc.foundation.logger import setup_logging
 from arc.pulse.pulse import Pulse
+from arc.tray import start_tray, stop_tray
 
 
 BOOT_LOCK_PATH = ARC_DIR / ".pulse.lock"
@@ -26,6 +27,7 @@ def _acquire_boot_lock() -> int:
 async def main(autofix: bool = False) -> None:
     lock_descriptor = _acquire_boot_lock()
     pulse: Pulse | None = None
+    tray_process = None
     try:
         _ = setup_logging()
         logger = logging.getLogger("boot")
@@ -39,6 +41,7 @@ async def main(autofix: bool = False) -> None:
         pulse = Pulse(autofix)
         try:
             await pulse.startup()
+            tray_process = start_tray()
             logger.info("Boot startup completed!")
             await pulse.supervise()
         except asyncio.CancelledError:
@@ -48,7 +51,10 @@ async def main(autofix: bool = False) -> None:
             if pulse is not None:
                 await pulse.shutdown()
         finally:
-            os.close(lock_descriptor)
+            try:
+                stop_tray(tray_process)
+            finally:
+                os.close(lock_descriptor)
 
 
 if __name__ == "__main__":

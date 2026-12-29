@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json as json_module
 import sys
 from pathlib import Path
 from typing import Annotated
@@ -28,6 +29,11 @@ from arc.forge.forge import (
 
 app = cyclopts.App(version=package_version("arc-v2-core"))
 console = Console()
+
+
+def _emit_json(payload: object) -> None:
+    """Write one machine-readable JSON value to stdout without terminal styling."""
+    sys.stdout.write(json_module.dumps(payload, ensure_ascii=False) + "\n")
 
 
 def _handle_cli_error(exc: Exception, *, debug: bool) -> None:
@@ -263,22 +269,33 @@ def list_services(
     native: bool = False,
     autofix: bool = False,
     debug: bool = False,
+    json: bool = False,
 ) -> None:
     """List installed services, or the official ARC service catalog."""
     try:
         forge = Forge.from_env(autofix=autofix)
         if native:
-            _list_native_services(forge, debug=debug)
+            _list_native_services(forge, debug=debug, json_output=json)
             return
 
         services = forge.list()
 
     except Exception as exc:
-        _handle_cli_error(
-            exc,
-            debug=debug,
-        )
+        if json:
+            _emit_json({"ok": False, "error": str(exc)})
+        else:
+            _handle_cli_error(
+                exc,
+                debug=debug,
+            )
         raise SystemExit(1) from None
+
+    if json:
+        _emit_json({
+            "ok": True,
+            "services": [spec.model_dump(mode="json") for spec in services],
+        })
+        return
 
     if not services:
         console.print("[dim]No ARC services installed.[/dim]")
@@ -305,9 +322,34 @@ def list_services(
     console.print(table)
 
 
-def _list_native_services(forge: Forge, *, debug: bool) -> None:
+def _list_native_services(
+    forge: Forge,
+    *,
+    debug: bool,
+    json_output: bool = False,
+) -> None:
     """Display official services and optionally install selected entries."""
     native_services = forge.list_native()
+    if json_output:
+        _emit_json({
+            "ok": True,
+            "services": [
+                {
+                    "id": service_id,
+                    "repository": repository,
+                    "installed": installed_spec is not None,
+                    "version": installed_spec.version if installed_spec is not None else None,
+                    "service": (
+                        installed_spec.model_dump(mode="json")
+                        if installed_spec is not None
+                        else None
+                    ),
+                }
+                for service_id, repository, installed_spec in native_services
+            ],
+        })
+        return
+
     if not native_services:
         console.print("[dim]No official ARC services are currently published.[/dim]")
         return
@@ -403,17 +445,25 @@ def info(
     service_id: str,
     *,
     debug: bool = False,
+    json: bool = False,
 ) -> None:
     try:
         forge = Forge.from_env()
         spec = forge.info(service_id)
 
     except Exception as exc:
-        _handle_cli_error(
-            exc,
-            debug=debug,
-        )
+        if json:
+            _emit_json({"ok": False, "error": str(exc)})
+        else:
+            _handle_cli_error(
+                exc,
+                debug=debug,
+            )
         raise SystemExit(1) from None
+
+    if json:
+        _emit_json({"ok": True, "service": spec.model_dump(mode="json")})
+        return
 
     table = Table.grid(
         padding=(0, 2),
@@ -535,32 +585,74 @@ def logs(
     service: str | None = None,
     level: str | None = None,
     since: str | None = None,
+    json: bool = False,
 ) -> None:
     """Show recent ARC logs, or follow new log entries like journalctl -f."""
     try:
-        show_logs(lines=lines, follow=follow, service=service, level=level, since=since)
+        show_logs(
+            lines=lines,
+            follow=follow,
+            service=service,
+            level=level,
+            since=since,
+            json_output=json,
+        )
     except ValueError as exc:
-        console.print(f"[red]Invalid log options:[/red] {exc}")
+        if json:
+            _emit_json({"ok": False, "error": str(exc)})
+        else:
+            console.print(f"[red]Invalid log options:[/red] {exc}")
         raise SystemExit(2) from None
 
 
 @app.command
-def status() -> None:
+def status(*, json: bool = False) -> None:
     try:
         response = asyncio.run(request_status())
     except FileNotFoundError:
-        console.print("[yellow]ARC is not running.[/yellow]")
+        if json:
+            _emit_json({
+                "ok": True,
+                "running": False,
+                "version": package_version("arc-v2-core"),
+                "server": None,
+                "services": [],
+            })
+        else:
+            console.print("[yellow]ARC is not running.[/yellow]")
         return
     except (ConnectionRefusedError, ConnectionResetError, OSError, TimeoutError) as exc:
         if not boot_lock_is_held():
-            console.print("[yellow]ARC is not running.[/yellow]")
+            if json:
+                _emit_json({
+                    "ok": True,
+                    "running": False,
+                    "version": package_version("arc-v2-core"),
+                    "server": None,
+                    "services": [],
+                })
+            else:
+                console.print("[yellow]ARC is not running.[/yellow]")
             return
-        console.print(f"[red]Could not connect to ARC:[/red] {exc}")
+        if json:
+            _emit_json({"ok": False, "error": f"Could not connect to ARC: {exc}"})
+        else:
+            console.print(f"[red]Could not connect to ARC:[/red] {exc}")
         raise SystemExit(1) from None
 
     if not response.get("ok"):
-        console.print(f"[red]Error:[/red] {response.get('error', 'unknown error')}")
+        if json:
+            _emit_json(response)
+        else:
+            console.print(f"[red]Error:[/red] {response.get('error', 'unknown error')}")
         raise SystemExit(1)
+
+    if json:
+        payload = dict(response)
+        payload["running"] = bool(response.get("server"))
+        payload["version"] = package_version("arc-v2-core")
+        _emit_json(payload)
+        return
 
     server = response.get("server") or {}
     if server:

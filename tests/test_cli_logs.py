@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from datetime import datetime, timedelta
 
 import pytest
@@ -118,3 +119,28 @@ def test_socket_log_request_uses_a_real_newline(tmp_path, monkeypatch):
         assert request["follow"] is False
 
     asyncio.run(run())
+
+
+def test_show_logs_json_returns_structured_records(tmp_path, monkeypatch, capsys):
+
+    async def unavailable_socket(**_kwargs):
+        return False
+
+    log_path = tmp_path / "memory.log"
+    record = logs.LogRecord(
+        datetime(2026, 12, 21, 11, 30, 45),
+        "INFO",
+        "arc.memory",
+        ["[2026-12-21 11:30:45] INFO     arc.memory               Memory ready"],
+    )
+    monkeypatch.setattr(logs, "_show_logs_from_socket", unavailable_socket)
+    monkeypatch.setattr(logs, "_log_paths", lambda _service=None: [log_path])
+    monkeypatch.setattr(logs, "_tail", lambda *_args, **_kwargs: [(log_path, record)])
+
+    logs.show_logs(json_output=True)
+
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["ok"] is True
+    assert payload["records"][0]["source"] == "memory"
+    assert payload["records"][0]["logger"] == "arc.memory"
+    assert payload["records"][0]["message"] == "Memory ready"

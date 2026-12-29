@@ -223,6 +223,21 @@ arc info <service-id>
 
 The `info` command displays the service ID, name, version, package, module, description, restart configuration, health configuration, and dependencies.
 
+### Machine-readable output
+
+Read-only CLI commands support `--json` for scripts and automation:
+
+```bash
+arc status --json
+arc list --json
+arc list --native --json
+arc info memory --json
+arc logs --json
+arc logs --follow --json
+```
+
+`status`, `list`, and `info` emit one JSON object. `logs --json` emits a JSON envelope containing recent records; `logs --follow --json` emits newline-delimited JSON events so output can be processed while the stream is running. Errors are returned as JSON on stdout and retain a non-zero exit status.
+
 ### Coding Agent
 
 Launch the terminal-first coding agent in the current project or a selected workspace:

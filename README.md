@@ -220,10 +220,15 @@ Use `bash install.sh --minimal` with the official installer, or omit `--extra tr
 
 The tray menu provides:
 
-- **Inspect ARC Core** — opens a live overview of the Core process and each managed service, including readiness, health, uptime, restarts, and reported errors.
-- **Stop ARC Core** — requests an orderly Pulse shutdown, allowing managed services to stop gracefully.
+- **Inspect ARC Core** — opens a live view of Core and managed services, including readiness, health, uptime, restart counts, dependencies, and reported errors.
+- **Start / Stop / Restart Service** — manage the selected service. Starting a service brings up its stopped dependencies first; stopping or restarting a service is rejected while its dependants are running.
+- **View Logs** — open a live, refreshable log view for the selected service, with copy support.
+- **Copy Diagnostics** — copy the current Core and service status as JSON.
+- **Open ARC data directory** — open the directory containing Core state and logs.
+- **Stop ARC Core** — request an orderly Pulse shutdown, allowing managed services to stop gracefully.
+- **Quit tray** — close the tray UI without stopping Core.
 
-No tray process is started in headless sessions. The tray dependency is optional so server-only installations do not need Qt.
+No tray process is started in headless sessions. Minimal installations omit the Qt tray dependency.
 
 ### Install a Service
 

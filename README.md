@@ -137,11 +137,13 @@ Core does not need to know how a service internally works. It only needs the ser
 Clone the repository and synchronize the project with `uv`:
 
 ```bash
-git clone https://github.com/ARC-V2-AI/ARC-V2-Core.git
-cd ARC-V2-Core
+git clone https://github.com/ARC-V2-AI/core.git
+cd core
 
-uv sync
+uv sync --extra tray
 ```
+
+Use `uv sync` without `--extra tray` for a minimal/headless development environment.
 
 Run ARC:
 
@@ -160,8 +162,16 @@ uv run python -m arc.boot.boot
 Install ARC directly from GitHub:
 
 ```bash
-uv tool install git+https://github.com/ARC-V2-AI/ARC-V2-Core.git
+uv tool install --extra tray git+https://github.com/ARC-V2-AI/core.git
 ```
+
+The standard install includes the ARC system tray. For a minimal installation without the tray or other optional extras, omit `--extra tray`:
+
+```bash
+uv tool install git+https://github.com/ARC-V2-AI/core.git
+```
+
+The official installer includes the tray by default; use `bash install.sh --minimal` to omit optional Core extras.
 
 Then run:
 
@@ -197,26 +207,28 @@ arc --autofix
 
 ### System Tray
 
-ARC can show a native desktop tray icon while Pulse is running. The tray companion is started automatically after Core startup in a graphical Linux session and exits when Core stops.
+ARC includes a native desktop tray icon by default in standard ARCI installations. The companion starts after Pulse becomes available in a graphical Linux session and exits when Core stops. Headless systems simply skip the tray process.
 
-Enable the optional Qt tray dependency during development:
+For a development checkout or direct `uv` installation, include the tray extra:
 
 ```bash
 uv sync --extra tray
+uv tool install --extra tray git+https://github.com/ARC-V2-AI/core.git
 ```
 
-Or install the CLI with tray support:
-
-```bash
-uv tool install --extra tray git+https://github.com/ARC-V2-AI/ARC-V2-Core.git
-```
+Use `bash install.sh --minimal` with the official installer, or omit `--extra tray` in direct `uv` commands, to leave out the tray and other optional extras.
 
 The tray menu provides:
 
-- **Inspect ARC Core** — opens a live overview of the Core process and each managed service, including readiness, health, uptime, restarts, and reported errors.
-- **Stop ARC Core** — requests an orderly Pulse shutdown, allowing managed services to stop gracefully.
+- **Inspect ARC Core** — opens a live view of Core and managed services, including readiness, health, uptime, restart counts, dependencies, and reported errors.
+- **Start / Stop / Restart Service** — manage the selected service. Starting a service brings up its stopped dependencies first; stopping or restarting a service is rejected while its dependants are running.
+- **View Logs** — open a live, refreshable log view for the selected service, with copy support.
+- **Copy Diagnostics** — copy the current Core and service status as JSON.
+- **Open ARC data directory** — open the directory containing Core state and logs.
+- **Stop ARC Core** — request an orderly Pulse shutdown, allowing managed services to stop gracefully.
+- **Quit tray** — close the tray UI without stopping Core.
 
-No tray process is started in headless sessions. The tray dependency is optional so server-only installations do not need Qt.
+No tray process is started in headless sessions. Minimal installations omit the Qt tray dependency.
 
 ### Install a Service
 

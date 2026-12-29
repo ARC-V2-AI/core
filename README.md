@@ -205,10 +205,16 @@ Enable the optional Qt tray dependency during development:
 uv sync --extra tray
 ```
 
-Or install the CLI with tray support:
+Install the CLI with tray support:
 
 ```bash
-uv tool install --extra tray git+https://github.com/ARC-V2-AI/ARC-V2-Core.git
+uv tool install --with PySide6-Essentials git+https://github.com/ARC-V2-AI/core.git
+```
+
+To add tray support to an existing `uv tool` installation, reinstall the tool environment with the optional Qt package:
+
+```bash
+uv tool install --force --with PySide6-Essentials git+https://github.com/ARC-V2-AI/core.git
 ```
 
 The tray menu provides:

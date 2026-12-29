@@ -613,7 +613,12 @@ def _run_qt_tray() -> int:
             self.action_in_progress = True
             if self.inspector is not None:
                 self.inspector._update_controls()
-                self.inspector.set_notice(f"{command.replace('_service', '').title()}ing {service_id}…")
+                action_label = {
+                    "start_service": "Starting",
+                    "stop_service": "Stopping",
+                    "restart_service": "Restarting",
+                }.get(command, "Updating")
+                self.inspector.set_notice(f"{action_label} {service_id}…")
             worker = ControlWorker(command, {"service": service_id}, timeout=40.0)
             worker.result_ready.connect(self._on_action_result)
             self._track_worker(worker)

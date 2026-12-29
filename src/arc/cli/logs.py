@@ -42,6 +42,57 @@ class _Cursor:
     offset: int
     pending: bytes = b""
     accepted: bool = True
+    level: str = "INFO"
+
+
+def _emit_json(payload: object) -> None:
+    """Write one JSON value/JSONL event to stdout."""
+    print(json.dumps(payload, ensure_ascii=False))
+
+
+def _record_payload(source: str, record: LogRecord) -> dict[str, object]:
+    first_line = record.lines[0] if record.lines else ""
+    match = _HEADER.match(first_line)
+    return {
+        "source": source,
+        "timestamp": record.timestamp.isoformat(),
+        "level": record.level,
+        "logger": record.logger,
+        "message": match.group("message") if match else first_line,
+        "lines": record.lines,
+    }
+
+
+def _socket_record_payload(payload: dict[str, object]) -> dict[str, object]:
+    lines_value = payload.get("lines")
+    lines = [str(line) for line in lines_value] if isinstance(lines_value, list) else []
+    first_line = lines[0] if lines else ""
+    match = _HEADER.match(first_line)
+    parsed = _parse_header(first_line)
+    source = str(payload.get("source", "unknown"))
+    return {
+        "source": source,
+        "timestamp": parsed[0].isoformat() if parsed else None,
+        "level": str(payload.get("level", parsed[1] if parsed else "INFO")),
+        "logger": parsed[2] if parsed else source,
+        "message": match.group("message") if match else first_line,
+        "lines": lines,
+    }
+
+
+def _line_payload(source: str, level: str, line: str) -> dict[str, object]:
+    match = _HEADER.match(line)
+    parsed = _parse_header(line)
+    return {
+        "ok": True,
+        "type": "line",
+        "source": source,
+        "timestamp": parsed[0].isoformat() if parsed else None,
+        "level": parsed[1] if parsed else level,
+        "logger": parsed[2] if parsed else None,
+        "message": match.group("message") if match else line,
+        "line": line,
+    }
 
 
 def parse_since(value: str | None) -> datetime | None:
@@ -169,6 +220,8 @@ def _follow(
     service: str | None,
     level: str | None,
     since: datetime | None,
+    *,
+    json_output: bool = False,
 ) -> None:
     cursors: dict[str, _Cursor] = {}
     for path in _log_paths(service):
@@ -209,6 +262,7 @@ def _follow(
                 header = _parse_header(line)
                 if header is not None:
                     timestamp, record_level, _logger = header
+                    cursor.level = record_level
                     cursor.accepted = _record_matches(
                         LogRecord(timestamp, record_level, _logger, [line]),
                         level=level,
@@ -217,8 +271,11 @@ def _follow(
                         shared_file=path.name == "arc.log" and path.parent.name == "workspace",
                     )
                 if cursor.accepted:
-                    style = _STYLES.get(header[1] if header else "", "")
-                    console.print(Text(line, style=style))
+                    if json_output:
+                        _emit_json(_line_payload(path.stem, cursor.level, line))
+                    else:
+                        style = _STYLES.get(header[1] if header else "", "")
+                        console.print(Text(line, style=style))
         time.sleep(0.25)
 
 
@@ -229,6 +286,7 @@ async def _show_logs_from_socket(
     service: str | None,
     level: str | None,
     since: str | None,
+    json_output: bool = False,
 ) -> bool:
     """Use Pulse's control socket for live logs; return False when unavailable."""
     try:
@@ -249,6 +307,7 @@ async def _show_logs_from_socket(
         "since": since,
     }
     connected = False
+    records: list[dict[str, object]] = []
     try:
         writer.write((json.dumps(request) + "\n").encode("utf-8"))
         await writer.drain()
@@ -263,24 +322,49 @@ async def _show_logs_from_socket(
             if not payload.get("ok"):
                 if not connected:
                     return False
-                console.print(f"[red]ARC log stream error:[/red] {payload.get('error', 'unknown error')}")
+                if json_output:
+                    _emit_json({"ok": False, "error": payload.get("error", "unknown error")})
+                else:
+                    console.print(f"[red]ARC log stream error:[/red] {payload.get('error', 'unknown error')}")
                 return True
             connected = True
             kind = payload.get("type")
-            if kind == "begin" and int(payload.get("files", 0)) == 0 and not follow:
-                console.print("[yellow]No ARC log files found.[/yellow] Start ARC or check LOG_FILE.")
+            if kind == "begin":
+                if json_output and follow:
+                    _emit_json({"ok": True, "type": "begin", "files": int(payload.get("files", 0))})
+                elif int(payload.get("files", 0)) == 0 and not follow and not json_output:
+                    console.print("[yellow]No ARC log files found.[/yellow] Start ARC or check LOG_FILE.")
             elif kind == "record":
-                style = _STYLES.get(str(payload.get("level", "INFO")), "")
-                for line in payload.get("lines", []):
-                    console.print(Text(str(line), style=style))
+                if json_output:
+                    record = _socket_record_payload(payload)
+                    if follow:
+                        _emit_json({"ok": True, "type": "record", **record})
+                    else:
+                        records.append(record)
+                else:
+                    style = _STYLES.get(str(payload.get("level", "INFO")), "")
+                    for line in payload.get("lines", []):
+                        console.print(Text(str(line), style=style))
             elif kind == "line":
-                style = _STYLES.get(str(payload.get("level", "INFO")), "")
-                console.print(Text(str(payload.get("line", "")), style=style))
+                if json_output:
+                    _emit_json(_line_payload(
+                        str(payload.get("source", "unknown")),
+                        str(payload.get("level", "INFO")),
+                        str(payload.get("line", "")),
+                    ))
+                else:
+                    style = _STYLES.get(str(payload.get("level", "INFO")), "")
+                    console.print(Text(str(payload.get("line", "")), style=style))
             elif kind == "ready":
-                if int(payload.get("files", 0)) == 0:
-                    console.print("[dim]Waiting for ARC log entries…[/dim]")
-                console.print("[dim]Following ARC logs via Pulse socket · Ctrl+C to stop[/dim]")
+                if json_output:
+                    _emit_json({"ok": True, "type": "ready", "files": int(payload.get("files", 0))})
+                else:
+                    if int(payload.get("files", 0)) == 0:
+                        console.print("[dim]Waiting for ARC log entries…[/dim]")
+                    console.print("[dim]Following ARC logs via Pulse socket · Ctrl+C to stop[/dim]")
             elif kind == "end":
+                if json_output:
+                    _emit_json({"ok": True, "records": records})
                 return True
     finally:
         writer.close()
@@ -297,6 +381,7 @@ def show_logs(
     service: str | None = None,
     level: str | None = None,
     since: str | None = None,
+    json_output: bool = False,
 ) -> None:
     """Display recent ARC logs and optionally follow files as they grow."""
     if lines < 0:
@@ -308,27 +393,53 @@ def show_logs(
     console = Console()
     try:
         if asyncio.run(_show_logs_from_socket(
-            lines=lines, follow=follow, service=service, level=selected_level, since=since
+            lines=lines,
+            follow=follow,
+            service=service,
+            level=selected_level,
+            since=since,
+            json_output=json_output,
         )):
             return
     except KeyboardInterrupt:
-        console.print("[dim]Stopped following logs.[/dim]")
+        if json_output:
+            _emit_json({"ok": True, "interrupted": True})
+        else:
+            console.print("[dim]Stopped following logs.[/dim]")
         return
 
     paths = _log_paths(service)
     if not paths and not follow:
-        console.print("[yellow]No ARC log files found.[/yellow] Start ARC or check LOG_FILE.")
+        if json_output:
+            _emit_json({"ok": True, "records": []})
+        else:
+            console.print("[yellow]No ARC log files found.[/yellow] Start ARC or check LOG_FILE.")
         return
 
     records = _tail(paths, lines, selected_level, since_time, service=service)
-    for _path, record in records:
-        _render(console, record)
+    if json_output:
+        if follow:
+            for path, record in records:
+                _emit_json({"ok": True, "type": "record", **_record_payload(path.stem, record)})
+            _emit_json({"ok": True, "type": "ready", "files": len(paths)})
+        else:
+            _emit_json({
+                "ok": True,
+                "records": [_record_payload(path.stem, record) for path, record in records],
+            })
+    else:
+        for _path, record in records:
+            _render(console, record)
     if not follow:
         return
-    if not paths:
-        console.print("[dim]Waiting for ARC log files…[/dim]")
-    console.print("[dim]Following ARC logs · Ctrl+C to stop[/dim]")
+    if not json_output:
+        if not paths:
+            console.print("[dim]Waiting for ARC log files…[/dim]")
+        console.print("[dim]Following ARC logs · Ctrl+C to stop[/dim]")
     try:
-        _follow(console, service, selected_level, since_time)
+        _follow(console, service, selected_level, since_time, json_output=json_output)
     except KeyboardInterrupt:
-        console.print("[dim]Stopped following logs.[/dim]")
+        if json_output:
+            _emit_json({"ok": True, "interrupted": True})
+        else:
+            console.print("[dim]Stopped following logs.[/dim]")

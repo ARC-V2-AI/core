@@ -140,8 +140,10 @@ Clone the repository and synchronize the project with `uv`:
 git clone https://github.com/ARC-V2-AI/ARC-V2-Core.git
 cd ARC-V2-Core
 
-uv sync
+uv sync --extra tray
 ```
+
+Use `uv sync` without `--extra tray` for a minimal/headless development environment.
 
 Run ARC:
 
@@ -160,8 +162,16 @@ uv run python -m arc.boot.boot
 Install ARC directly from GitHub:
 
 ```bash
-uv tool install git+https://github.com/ARC-V2-AI/ARC-V2-Core.git
+uv tool install --extra tray git+https://github.com/ARC-V2-AI/core.git
 ```
+
+The standard install includes the ARC system tray. For a minimal installation without the tray or other optional extras, omit `--extra tray`:
+
+```bash
+uv tool install git+https://github.com/ARC-V2-AI/core.git
+```
+
+The official installer includes the tray by default; use `bash install.sh --minimal` to omit optional Core extras.
 
 Then run:
 
@@ -174,6 +184,8 @@ Upgrade the installed CLI:
 ```bash
 uv tool upgrade arc
 ```
+
+`arc` upgrades retain the extras selected during installation.
 
 ---
 
@@ -208,7 +220,7 @@ uv sync --extra tray
 Or install the CLI with tray support:
 
 ```bash
-uv tool install --extra tray git+https://github.com/ARC-V2-AI/ARC-V2-Core.git
+uv tool install --extra tray git+https://github.com/ARC-V2-AI/core.git
 ```
 
 The tray menu provides:

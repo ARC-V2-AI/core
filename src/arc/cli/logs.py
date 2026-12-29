@@ -11,6 +11,8 @@ from pathlib import Path
 from rich.console import Console
 from rich.text import Text
 
+from arc.theme import ARC_CORE_RICH_THEME
+
 from arc.foundation.constants import ARC_DIR, CONTROL_SOCKET, LOG_FILE
 
 _HEADER = re.compile(
@@ -20,11 +22,11 @@ _HEADER = re.compile(
 )
 _LEVELS = {"DEBUG": 10, "INFO": 20, "WARNING": 30, "ERROR": 40, "CRITICAL": 50}
 _STYLES = {
-    "DEBUG": "dim",
-    "INFO": "green",
-    "WARNING": "yellow",
-    "ERROR": "red",
-    "CRITICAL": "bold red",
+    "DEBUG": "arc.log.debug",
+    "INFO": "arc.log.info",
+    "WARNING": "arc.log.warning",
+    "ERROR": "arc.log.error",
+    "CRITICAL": "arc.log.critical",
 }
 
 
@@ -297,7 +299,7 @@ async def _show_logs_from_socket(
     except (FileNotFoundError, ConnectionError, OSError, TimeoutError):
         return False
 
-    console = Console()
+    console = Console(theme=ARC_CORE_RICH_THEME)
     request = {
         "command": "logs",
         "lines": lines,
@@ -389,7 +391,7 @@ def show_logs(
     if selected_level is not None and selected_level not in _LEVELS:
         raise ValueError("--level must be DEBUG, INFO, WARNING, ERROR or CRITICAL.")
     since_time = parse_since(since)
-    console = Console()
+    console = Console(theme=ARC_CORE_RICH_THEME)
     try:
         if asyncio.run(_show_logs_from_socket(
             lines=lines,

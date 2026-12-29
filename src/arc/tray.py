@@ -8,6 +8,8 @@ import subprocess
 import sys
 from typing import Any
 
+from arc.theme import ARC_CORE_QT_STYLESHEET, FORGE_DARK
+
 logger = logging.getLogger(__name__)
 
 
@@ -127,6 +129,16 @@ def _run_qt_tray() -> int:
         logger.info("PySide6 is not installed; ARC tray process will exit.")
         return 0
 
+    def _status_color(value: object) -> QColor | None:
+        normalized = str(value).strip().casefold()
+        if normalized in {"running", "ready", "healthy", "yes", "active", "started"}:
+            return QColor(FORGE_DARK["success"])
+        if normalized in {"failed", "error", "unhealthy", "not ready", "no", "crashed"}:
+            return QColor(FORGE_DARK["error"])
+        if normalized in {"starting", "restarting", "stopping", "pending"}:
+            return QColor(FORGE_DARK["warning"])
+        return None
+
     class InspectorWindow(QDialog):
         def __init__(self) -> None:
             super().__init__()
@@ -217,6 +229,10 @@ def _run_qt_tray() -> int:
                 )
                 for column, value in enumerate(values):
                     item = QTableWidgetItem(str(value))
+                    if column in (2, 3, 4):
+                        status_color = _status_color(value)
+                        if status_color is not None:
+                            item.setForeground(status_color)
                     if reason:
                         item.setToolTip(str(reason))
                     self.table.setItem(row, column, item)
@@ -237,7 +253,7 @@ def _run_qt_tray() -> int:
             painter.setRenderHint(QPainter.RenderHint.Antialiasing)
             painter.setPen(
                 QPen(
-                    QColor("#6D7CFF"),
+                    QColor(FORGE_DARK["accent"]),
                     6,
                     Qt.PenStyle.SolidLine,
                     Qt.PenCapStyle.RoundCap,
@@ -245,12 +261,11 @@ def _run_qt_tray() -> int:
                 )
             )
             painter.setBrush(Qt.BrushStyle.NoBrush)
-            painter.drawEllipse(8, 8, 48, 48)
-            painter.drawLine(22, 43, 32, 21)
-            painter.drawLine(32, 21, 42, 43)
-            painter.drawLine(27, 34, 37, 34)
+            painter.drawRoundedRect(8, 7, 48, 50, 3, 3)
             painter.setPen(QPen(Qt.PenStyle.NoPen))
-            painter.setBrush(QColor("#43C98B"))
+            painter.setBrush(QColor(FORGE_DARK["accent"]))
+            painter.drawRect(24, 23, 16, 16)
+            painter.setBrush(QColor(FORGE_DARK["success"]))
             painter.drawEllipse(43, 43, 12, 12)
             painter.end()
 
@@ -355,6 +370,7 @@ def _run_qt_tray() -> int:
             self.icon.setToolTip(f"ARC Core · {state} · PID {pid} · Uptime {uptime}")
 
     app = QApplication(["arc-tray"])
+    app.setStyleSheet(ARC_CORE_QT_STYLESHEET)
     app.setQuitOnLastWindowClosed(False)
     if not QSystemTrayIcon.isSystemTrayAvailable():
         logger.info("No desktop system tray is available; skipping ARC tray icon.")

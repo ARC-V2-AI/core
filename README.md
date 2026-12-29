@@ -11,6 +11,7 @@
 [![Python](https://img.shields.io/badge/python-3.11%2B-blue)](#installation)
 [![Platform](https://img.shields.io/badge/platform-Linux-lightgrey)](#)
 [![uv](https://img.shields.io/badge/tooling-uv-de5fe9)](#installation)
+[![License](https://img.shields.io/badge/license-AGPL--3.0-blue)](./LICENSE)
 
 </div>
 
@@ -343,6 +344,8 @@ ARC Service Runtime
              │
            Pulse
 ```
+
+This allows service installation and service execution to remain independent concerns.
 
 ---
 

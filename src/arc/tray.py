@@ -286,6 +286,7 @@ def _run_qt_tray() -> int:
             if self.inspector is None:
                 self.inspector = InspectorWindow()
                 self.inspector.destroyed.connect(self._clear_inspector)
+            self.inspector._timer.start()
             self.inspector.show()
             self.inspector.raise_()
             self.inspector.activateWindow()

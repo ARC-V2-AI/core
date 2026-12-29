@@ -11,7 +11,6 @@
 [![Python](https://img.shields.io/badge/python-3.11%2B-blue)](#installation)
 [![Platform](https://img.shields.io/badge/platform-Linux-lightgrey)](#)
 [![uv](https://img.shields.io/badge/tooling-uv-de5fe9)](#installation)
-[![License](https://img.shields.io/badge/license-AGPL--3.0-blue)](./LICENSE)
 
 </div>
 
@@ -195,6 +194,29 @@ Enable automatic fixes during startup:
 arc --autofix
 ```
 
+### System Tray
+
+ARC can show a native desktop tray icon while Pulse is running. The tray companion is started automatically after Core startup in a graphical Linux session and exits when Core stops.
+
+Enable the optional Qt tray dependency during development:
+
+```bash
+uv sync --extra tray
+```
+
+Or install the CLI with tray support:
+
+```bash
+uv tool install --extra tray git+https://github.com/ARC-V2-AI/ARC-V2-Core.git
+```
+
+The tray menu provides:
+
+- **Inspect ARC Core** — opens a live overview of the Core process and each managed service, including readiness, health, uptime, restarts, and reported errors.
+- **Stop ARC Core** — requests an orderly Pulse shutdown, allowing managed services to stop gracefully.
+
+No tray process is started in headless sessions. The tray dependency is optional so server-only installations do not need Qt.
+
 ### Install a Service
 
 Install a service from a source:
@@ -322,8 +344,6 @@ ARC Service Runtime
            Pulse
 ```
 
-This allows service installation and service execution to remain independent concerns.
-
 ---
 
 ## Configuration
@@ -387,4 +407,3 @@ See [`LICENSE`](./LICENSE) for the full license text.
 
 **ARC V2 Core**  
 *The operating core of ARC V2.*
-

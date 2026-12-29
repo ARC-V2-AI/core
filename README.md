@@ -185,8 +185,6 @@ Upgrade the installed CLI:
 uv tool upgrade arc
 ```
 
-`arc` upgrades retain the extras selected during installation.
-
 ---
 
 ## CLI

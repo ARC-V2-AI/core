@@ -119,8 +119,8 @@ def test_socket_log_request_uses_a_real_newline(tmp_path, monkeypatch):
 
     asyncio.run(run())
 
+
 def test_show_logs_json_returns_structured_records(tmp_path, monkeypatch, capsys):
-    import asyncio
 
     async def unavailable_socket(**_kwargs):
         return False

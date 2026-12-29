@@ -31,7 +31,7 @@ dependencies = [
 [project.optional-dependencies]
 browser = ["playwright>=1.45"]
 legacy-tui = ["textual>=1.0.0"]
-
+tray = ["PySide6-Essentials>=6.8"]
 
 [project.scripts]
 arc = "arc.cli.main:app"

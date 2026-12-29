@@ -13,6 +13,8 @@ from rich.console import Console
 from rich.prompt import Confirm, Prompt
 from rich.table import Table
 
+from arc.theme import ARC_CORE_RICH_THEME
+
 from arc.boot.boot import main as boot
 from arc.cli.control import boot_lock_is_held, request_control, wait_for_shutdown
 from arc.cli.logs import show_logs
@@ -28,7 +30,7 @@ from arc.forge.forge import (
 )
 
 app = cyclopts.App(version=package_version("arc-v2-core"))
-console = Console()
+console = Console(theme=ARC_CORE_RICH_THEME)
 
 
 def _emit_json(payload: object) -> None:

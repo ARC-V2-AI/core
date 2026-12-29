@@ -19,6 +19,7 @@ def _pulse_with_services(*services: ServiceInstance):
     registry = ServiceRegistry()
     for service in services:
         registry.add(service)
+    registry._dependency_tree.append([service.config.name for service in services])
     pulse._service_registry = registry
     pulse._service_manager = SimpleNamespace(
         start=AsyncMock(),

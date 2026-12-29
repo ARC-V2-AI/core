@@ -120,8 +120,12 @@ class Pulse:
             elif command == "logs":
                 await self._stream_logs(reader, writer, request)
                 return
+            elif command == "start_service":
+                response = await self._start_service(str(request.get("service", "")))
             elif command == "stop_service":
                 response = await self._stop_service(str(request.get("service", "")))
+            elif command == "restart_service":
+                response = await self._restart_service(str(request.get("service", "")))
             elif command == "shutdown":
                 response = {
                     "ok": True,
@@ -318,6 +322,100 @@ class Pulse:
                 except asyncio.CancelledError:
                     pass
 
+    def _running_dependants(self, service_id: str) -> list[str]:
+        return [
+            item.config.name
+            for item in self._service_registry.iter_startup_order()
+            if service_id in item.config.depends_on
+            and item.process is not None
+            and item.process.is_alive()
+        ]
+
+    async def _start_service(self, service_id: str) -> dict[str, object]:
+        if not service_id:
+            return {"ok": False, "error": "A service ID is required."}
+        try:
+            target = self._service_registry.get(service_id)
+        except KeyError:
+            return {"ok": False, "error": f"Unknown ARC service: {service_id}"}
+
+        # Start stopped dependencies first, following the same topological order
+        # used by normal Core startup. Do not start unrelated services.
+        dependencies: set[str] = set()
+
+        def collect_dependencies(service) -> None:
+            for dependency_id in service.config.depends_on:
+                if dependency_id in dependencies:
+                    continue
+                dependency = self._service_registry.get(dependency_id)
+                collect_dependencies(dependency)
+                dependencies.add(dependency_id)
+
+        try:
+            collect_dependencies(target)
+        except KeyError as exc:
+            return {"ok": False, "error": str(exc)}
+
+        startup_ids = dependencies | {service_id}
+        started_dependencies: list[str] = []
+        ordered = [
+            service
+            for service in self._service_registry.iter_startup_order()
+            if service.config.name in startup_ids
+        ]
+        for service in ordered:
+            if service.process is not None and not service.process.is_alive():
+                self._service_manager.check(service)
+            if service.process is not None and service.process.is_alive():
+                continue
+
+            try:
+                await self._service_manager.start(service)
+                await self._service_manager.wait_ready(service)
+            except Exception:
+                service.last_error = service.last_error or "Manual startup failed."
+                raise
+
+            if service.config.name != service_id:
+                started_dependencies.append(service.config.name)
+
+        return {
+            "ok": True,
+            "service": service_id,
+            "state": target.state.value,
+            "pid": target.pid,
+            "started_dependencies": started_dependencies,
+        }
+
+    async def _restart_service(self, service_id: str) -> dict[str, object]:
+        if not service_id:
+            return {"ok": False, "error": "A service ID is required."}
+        try:
+            service = self._service_registry.get(service_id)
+        except KeyError:
+            return {"ok": False, "error": f"Unknown ARC service: {service_id}"}
+
+        dependants = self._running_dependants(service_id)
+        if dependants:
+            return {
+                "ok": False,
+                "error": (
+                    f"Cannot restart '{service_id}' while dependent services are running: "
+                    + ", ".join(sorted(dependants))
+                ),
+            }
+
+        if service.process is not None and not service.process.is_alive():
+            self._service_manager.check(service)
+        await self._service_manager.restart(service)
+        logger.info("Service '%s' was restarted through the control socket", service_id)
+        return {
+            "ok": True,
+            "service": service_id,
+            "state": service.state.value,
+            "pid": service.pid,
+        }
+
     async def _stop_service(self, service_id: str) -> dict[str, object]:
         if not service_id:
             return {"ok": False, "error": "A service ID is required."}
@@ -326,13 +424,7 @@ class Pulse:
         except KeyError:
             return {"ok": False, "error": f"Unknown ARC service: {service_id}"}
 
-        dependants = [
-            item.config.name
-            for item in self._service_registry.iter_startup_order()
-            if service_id in item.config.depends_on
-            and item.process is not None
-            and item.process.is_alive()
-        ]
+        dependants = self._running_dependants(service_id)
         if dependants:
             return {
                 "ok": False,
@@ -378,6 +470,9 @@ class Pulse:
                 "healthy_reason": report.healthy_reason if report is not None else None,
                 "restart_count": service.restart_count,
                 "last_error": service.last_error,
+                "depends_on": list(service.config.depends_on),
+                "restart_policy": service.config.restart,
+                "health_policy": service.config.health,
             }
 
         services = await asyncio.gather(

@@ -323,9 +323,8 @@ async def _show_logs_from_socket(
                 if not connected:
                     return False
                 if json_output:
-                    _emit_json({"ok": False, "error": payload.get("error", "unknown error")})
-                else:
-                    console.print(f"[red]ARC log stream error:[/red] {payload.get('error', 'unknown error')}")
+                    raise ValueError(str(payload.get("error", "unknown error")))
+                console.print(f"[red]ARC log stream error:[/red] {payload.get('error', 'unknown error')}")
                 return True
             connected = True
             kind = payload.get("type")

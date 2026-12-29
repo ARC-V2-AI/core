@@ -137,8 +137,8 @@ Core does not need to know how a service internally works. It only needs the ser
 Clone the repository and synchronize the project with `uv`:
 
 ```bash
-git clone https://github.com/ARC-V2-AI/ARC-V2-Core.git
-cd ARC-V2-Core
+git clone https://github.com/ARC-V2-AI/core.git
+cd core
 
 uv sync --extra tray
 ```
@@ -209,19 +209,16 @@ arc --autofix
 
 ### System Tray
 
-ARC can show a native desktop tray icon while Pulse is running. The tray companion is started automatically after Core startup in a graphical Linux session and exits when Core stops.
+ARC includes a native desktop tray icon by default in standard ARCI installations. The companion starts after Pulse becomes available in a graphical Linux session and exits when Core stops. Headless systems simply skip the tray process.
 
-Enable the optional Qt tray dependency during development:
+For a development checkout or direct `uv` installation, include the tray extra:
 
 ```bash
 uv sync --extra tray
-```
-
-Or install the CLI with tray support:
-
-```bash
 uv tool install --extra tray git+https://github.com/ARC-V2-AI/core.git
 ```
+
+Use `bash install.sh --minimal` with the official installer, or omit `--extra tray` in direct `uv` commands, to leave out the tray and other optional extras.
 
 The tray menu provides:
 
